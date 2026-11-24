@@ -375,7 +375,8 @@ public class SQLPlugin extends Plugin
   /**
    * Register the Query Insights parent-marker header so OpenSearch copies it from a SQL/PPL query's
    * thread context into the child DSL search tasks it spawns (including on remote data nodes). This
-   * lets Query Insights classify each child's source and associate it with the originating query.
+   * lets Query Insights fold each search into the originating query's record instead of recording
+   * it on its own.
    */
   @Override
   public Collection<String> getTaskHeaders() {

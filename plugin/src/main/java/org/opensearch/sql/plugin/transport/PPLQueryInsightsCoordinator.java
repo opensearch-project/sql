@@ -31,7 +31,7 @@ final class PPLQueryInsightsCoordinator {
 
   /**
    * Toggle for recording PPL queries into Query Insights. Registered by the Query Insights plugin
-   * ({@code QueryInsightsSettings.TOP_N_PPL_QUERIES_ENABLED}, default false).
+   * ({@code QueryInsightsSettings.TOP_N_PPL_QUERIES_ENABLED}, default true).
    */
   static final String RECORDING_ENABLED_KEY = "search.insights.top_queries.ppl.enabled";
 
@@ -228,9 +228,8 @@ final class PPLQueryInsightsCoordinator {
       }
 
       // Start time, not report time: Query Insights stamps a search record with the request's
-      // start (SearchRequest#getOrCreateAbsoluteStartMillis). Stamping completion here would put a
-      // query that crosses a Top N window boundary in a later window than its own child searches,
-      // and the marker roll-up would then miss them.
+      // start (SearchRequest#getOrCreateAbsoluteStartMillis), so a PPL query is placed in Top N
+      // windows the same way, and its record never sorts after the searches it ran.
       long timestampMillis = task.getStartTime();
 
       // The marker stamped on child DSL tasks, so their cpu/memory rolls up into this parent; null

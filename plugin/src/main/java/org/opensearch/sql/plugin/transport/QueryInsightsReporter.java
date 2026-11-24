@@ -35,8 +35,9 @@ public final class QueryInsightsReporter {
    * Serialize the record and send it to the local node's Query Insights handler; errors are ignored
    * (e.g. Query Insights not installed).
    *
-   * @param parentMarker {@code <source>:<nodeId>:<taskId>}; child DSL records reference it via
-   *     {@code DERIVED_FROM} so their cpu/memory roll up into this record
+   * @param parentMarker {@code <source>:<nodeId>:<taskId>}, which the query's searches carry in
+   *     {@code X-Query-Insights-Parent}; Query Insights holds them under it and folds them into
+   *     this record
    * @param userInfo security {@code _opendistro_security_user_info} string; empty when unsecured
    * @param failed whether the query failed, so Query Insights can flag it in Top N
    */
