@@ -156,6 +156,34 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     }
   }
 
+  /** Round 2 bug 4: `testmode=t` parsed as an id option, so a requested dry run wrote. */
+  @Test
+  public void testCollectNonBooleanTestmodeRefused() {
+    for (String value : List.of("t", "yes", "ENAME", "`true`")) {
+      assertSyntaxError(
+          "source=EMP | collect index=DEST testmode=" + value, "testmode must be true or false");
+    }
+  }
+
+  /** Round 2 bug 10: id names are parsed like other field names, so backquoted parts resolve. */
+  @Test
+  public void testCollectBackquotedIdFieldResolves() {
+    LogicalCollectSink root =
+        (LogicalCollectSink)
+            getRelNode(
+                "source=EMP | eval `ENAME.x` = 1 | fields ENAME, `ENAME.x`, JOB"
+                    + " | collect index=DEST id=`ENAME`.`x`, `JOB`");
+    assertEquals(List.of("ENAME.x", "JOB"), root.getIdFields());
+  }
+
+  /** Round 2 bug 9: `_tasks` failed with a 500 reading its mapping; refuse `_` names up front. */
+  @Test
+  public void testCollectUnderscoreDestinationRefused() {
+    for (String dest : List.of("_tasks", "`_x`")) {
+      assertSemanticError("source=EMP | collect index=" + dest, "must not start with '_'");
+    }
+  }
+
   @Test
   public void testCollectIdFieldMustBeAnInputColumn() {
     assertSemanticError("source=EMP | fields ENAME | collect index=DEST id=EMPNO", "EMPNO");

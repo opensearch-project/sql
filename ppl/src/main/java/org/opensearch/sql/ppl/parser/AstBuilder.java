@@ -821,9 +821,17 @@ public class AstBuilder extends OpenSearchPPLParserBaseVisitor<UnresolvedPlan> {
       }
       if (opt.testmode != null) {
         collect.setTestmode(Boolean.parseBoolean(opt.testmode.getText()));
+      } else if ("testmode".equals(name)) {
+        // A non-boolean value parses through the generic option rule; never read it as id fields.
+        throw new SyntaxCheckException(
+            String.format(
+                "collect: testmode must be true or false, got [%s]",
+                opt.idFields.get(0).getText()));
       } else {
         collect.setIdFields(
-            opt.idFields.stream().map(f -> StringUtils.unquoteIdentifier(f.getText())).toList());
+            opt.idFields.stream()
+                .map(f -> ((QualifiedName) internalVisitExpression(f)).toString())
+                .toList());
       }
     }
     return collect;

@@ -1007,6 +1007,12 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
                   + " comma-separated lists and _all are not allowed",
               name));
     }
+    if (name.startsWith("_")) {
+      // OpenSearch refuses such index names; reading `_tasks` mappings otherwise fails with a 500.
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination [%s] is not a valid index: must not start with '_'", name));
+    }
     if (name.startsWith(".")) {
       throw new SemanticCheckException(
           String.format(
