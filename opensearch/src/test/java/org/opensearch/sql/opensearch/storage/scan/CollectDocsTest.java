@@ -130,6 +130,15 @@ class CollectDocsTest {
     assertEquals(Map.of("a", 1L), d);
   }
 
+  /** Round 2 bug 10: the writer and analysis used different metadata maps (_uid was written). */
+  @Test
+  void uidMetadataFieldIsNotWritten() {
+    Map<String, Object> d =
+        CollectDocs.toDocument(
+            List.of("_uid", "a"), List.of(VARCHAR, BIGINT), new Object[] {"x", 1L});
+    assertEquals(Map.of("a", 1L), d);
+  }
+
   /**
    * Golden vectors. The summary _id must be identical across versions or a re-run duplicates every
    * summary row: changing these values is a breaking change. Cross-checked with an independent

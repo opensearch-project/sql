@@ -22,11 +22,11 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.locationtech.jts.geom.Point;
+import org.opensearch.sql.calcite.plan.OpenSearchConstants;
 import org.opensearch.sql.calcite.type.AbstractExprRelDataType;
 import org.opensearch.sql.calcite.utils.datetime.DateTimeConversionUtils;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.data.type.ExprCoreType;
-import org.opensearch.sql.opensearch.storage.OpenSearchIndex;
 
 /** Row to document conversion and deterministic {@code _id} for the collect write sink. */
 final class CollectDocs {
@@ -77,7 +77,7 @@ final class CollectDocs {
     for (int i = 0; i < names.size() && i < values.length; i++) {
       String name = names.get(i);
       if (values[i] == null
-          || OpenSearchIndex.METADATAFIELD_TYPE_MAP.containsKey(name)
+          || OpenSearchConstants.METADATAFIELD_TYPE_MAP.containsKey(name)
           || flattenedColumns.contains(name)) {
         continue;
       }
