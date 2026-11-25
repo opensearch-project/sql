@@ -5,6 +5,8 @@
 
 package org.opensearch.sql.calcite.plan.rel;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +54,14 @@ public class LogicalCollectSink extends SingleRel {
    */
   private final Map<String, RelDataType> memberTypes;
 
+  /**
+   * Dotted columns that are an unchanged copy of a member of another input column ({@code h.ts}
+   * next to {@code h}, or next to {@code k} after {@code rename h as k}). The index row type lists
+   * every object member as its own column too; writing those would write the value twice. A dotted
+   * column the query computed ({@code eval h.n = h.n * 2}) is not in this set.
+   */
+  private final Set<String> flattenedColumns;
+
   public LogicalCollectSink(
       RelOptCluster cluster,
       RelTraitSet traits,
@@ -59,12 +69,14 @@ public class LogicalCollectSink extends SingleRel {
       RelOptTable table,
       List<String> idFields,
       List<String> fieldNames,
-      Map<String, RelDataType> memberTypes) {
+      Map<String, RelDataType> memberTypes,
+      Set<String> flattenedColumns) {
     super(cluster, traits, input);
     this.table = table;
     this.idFields = List.copyOf(idFields);
     this.fieldNames = List.copyOf(fieldNames);
     this.memberTypes = Map.copyOf(memberTypes);
+    this.flattenedColumns = Set.copyOf(flattenedColumns);
   }
 
   public static LogicalCollectSink create(RelNode input, RelOptTable table, List<String> idFields) {
@@ -76,12 +88,59 @@ public class LogicalCollectSink extends SingleRel {
         table,
         idFields,
         input.getRowType().getFieldNames(),
-        structMemberTypes(input));
+        structMemberTypes(input),
+        flattenedColumns(input));
+  }
+
+  /** See {@link #flattenedColumns}. */
+  static Set<String> flattenedColumns(RelNode input) {
+    RelMetadataQuery mq = input.getCluster().getMetadataQuery();
+    List<String> names = input.getRowType().getFieldNames();
+    List<RelColumnOrigin> origins = new ArrayList<>(names.size());
+    for (int i = 0; i < names.size(); i++) {
+      origins.add(unchangedOrigin(mq.getColumnOrigins(input, i)));
+    }
+    Set<String> out = new HashSet<>();
+    for (int i = 0; i < names.size(); i++) {
+      RelColumnOrigin member = origins.get(i);
+      // Only an un-renamed member column: `rename h.ts as t` makes t a column of its own.
+      if (member == null || !names.get(i).equals(sourceName(member))) {
+        continue;
+      }
+      for (int j = 0; j < names.size(); j++) {
+        RelColumnOrigin parent = origins.get(j);
+        if (j != i
+            && parent != null
+            && parent.getOriginTable() == member.getOriginTable()
+            && sourceName(member).startsWith(sourceName(parent) + ".")) {
+          out.add(names.get(i));
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  private static RelColumnOrigin unchangedOrigin(Set<RelColumnOrigin> origins) {
+    if (origins == null || origins.size() != 1) {
+      return null;
+    }
+    RelColumnOrigin origin = origins.iterator().next();
+    return origin.isDerived() ? null : origin;
+  }
+
+  private static String sourceName(RelColumnOrigin origin) {
+    return origin
+        .getOriginTable()
+        .getRowType()
+        .getFieldList()
+        .get(origin.getOriginColumnOrdinal())
+        .getName();
   }
 
   /**
-   * For each column that comes unchanged from one source column, the source table's dotted columns
-   * under that column, renamed under the output column's name.
+   * For each column that comes from source columns (unchanged or computed), the source table's
+   * dotted columns under those columns, renamed under the output column's name.
    */
   static Map<String, RelDataType> structMemberTypes(RelNode input) {
     Map<String, RelDataType> out = new LinkedHashMap<>();
@@ -89,20 +148,28 @@ public class LogicalCollectSink extends SingleRel {
     List<String> names = input.getRowType().getFieldNames();
     for (int i = 0; i < names.size(); i++) {
       Set<RelColumnOrigin> origins = mq.getColumnOrigins(input, i);
-      if (origins == null || origins.size() != 1) {
+      if (origins == null) {
         continue;
       }
-      RelColumnOrigin origin = origins.iterator().next();
-      if (origin.isDerived()) {
-        continue;
-      }
-      List<RelDataTypeField> source = origin.getOriginTable().getRowType().getFieldList();
-      String prefix = source.get(origin.getOriginColumnOrdinal()).getName() + ".";
-      for (RelDataTypeField f : source) {
-        if (f.getName().startsWith(prefix)) {
-          out.put(names.get(i) + "." + f.getName().substring(prefix.length()), f.getType());
+      // A computed struct (coalesce(h, g), if(c, h, g)) is one of its source structs: take their
+      // members, leaving out a member whose type differs between them.
+      Map<String, RelDataType> members = new LinkedHashMap<>();
+      Set<String> conflicting = new HashSet<>();
+      for (RelColumnOrigin origin : origins) {
+        List<RelDataTypeField> source = origin.getOriginTable().getRowType().getFieldList();
+        String prefix = source.get(origin.getOriginColumnOrdinal()).getName() + ".";
+        for (RelDataTypeField f : source) {
+          if (f.getName().startsWith(prefix)) {
+            String path = names.get(i) + "." + f.getName().substring(prefix.length());
+            RelDataType seen = members.putIfAbsent(path, f.getType());
+            if (seen != null && !seen.equals(f.getType())) {
+              conflicting.add(path);
+            }
+          }
         }
       }
+      conflicting.forEach(members::remove);
+      out.putAll(members);
     }
     return out;
   }
@@ -121,7 +188,14 @@ public class LogicalCollectSink extends SingleRel {
   @Override
   public RelNode copy(RelTraitSet traitSet, List<RelNode> inputs) {
     return new LogicalCollectSink(
-        getCluster(), traitSet, sole(inputs), table, idFields, fieldNames, memberTypes);
+        getCluster(),
+        traitSet,
+        sole(inputs),
+        table,
+        idFields,
+        fieldNames,
+        memberTypes,
+        flattenedColumns);
   }
 
   @Override

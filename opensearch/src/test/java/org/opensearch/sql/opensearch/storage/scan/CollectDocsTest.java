@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.SqlIntervalQualifier;
@@ -177,6 +178,58 @@ class CollectDocsTest {
     assertEquals(Map.of("o.b", "v"), d);
   }
 
+  /**
+   * Round 2 bug 2: a computed dotted column next to its parent was dropped. It is written into the
+   * parent object, replacing the parent's own member; a flattened copy is not written.
+   */
+  @Test
+  void computedDottedColumnIsWrittenIntoParentObject() {
+    Map<String, Object> d =
+        CollectDocs.toDocument(
+            List.of("o.w", "o", "o.b", "o.n"),
+            List.of(VARCHAR, ANY, VARCHAR, BIGINT),
+            new Object[] {"EXTRA", Map.of("b", "v", "n", 1L), "v", 2L},
+            Map.of(),
+            Set.of("o.b"));
+    assertEquals(List.of("o"), List.copyOf(d.keySet()));
+    assertEquals(Map.of("b", "v", "n", 2L, "w", "EXTRA"), d.get("o"));
+  }
+
+  /** Round 2 bug 2: a dotted column under a scalar column is written as given, not dropped. */
+  @Test
+  void dottedColumnUnderScalarParentIsWrittenAsGiven() {
+    Map<String, Object> d =
+        CollectDocs.toDocument(
+            List.of("host", "host.sub"),
+            List.of(VARCHAR, VARCHAR),
+            new Object[] {"h1", "s"},
+            Map.of(),
+            Set.of());
+    assertEquals(Map.of("host", "h1", "host.sub", "s"), d);
+  }
+
+  /** Round 2 bug 3: after rename h as k, the flattened h.* columns were written next to k. */
+  @Test
+  void flattenedColumnOfRenamedStructIsNotWritten() {
+    Map<String, Object> d =
+        CollectDocs.toDocument(
+            List.of("k", "h.ts"),
+            List.of(ANY, VARCHAR),
+            new Object[] {Map.of("ts", "x"), "x"},
+            Map.of(),
+            Set.of("h.ts"));
+    assertEquals(Map.of("k", Map.of("ts", "x")), d);
+  }
+
+  /** Round 2 bug 5: a multi-valued date field keeps its scalar type; its values were not ISO. */
+  @Test
+  void multiValuedTimestampIsWrittenAsIso8601Utc() {
+    RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
+    assertEquals(
+        List.of("2026-11-23T10:00:00Z", "2026-11-24T10:00:00Z"),
+        doc("ts", ts, List.of("2026-11-23 10:00:00", "2026-11-24 10:00:00")).get("ts"));
+  }
+
   /** Would have caught review bug 3: a timestamp nested in a struct was not converted to ISO. */
   @Test
   void timestampNestedInStructIsWrittenAsIso8601Utc() {
@@ -216,7 +269,8 @@ class CollectDocsTest {
                   "ts",
                   "2026-11-23 10:00:00")
             },
-            Map.of("h.ts", ts, "h.in.ts", ts));
+            Map.of("h.ts", ts, "h.in.ts", ts),
+            Set.of());
     assertEquals(
         Map.of(
             "auth", "x", "in", Map.of("ts", "2026-11-23T10:00:01Z"), "ts", "2026-11-23T10:00:00Z"),

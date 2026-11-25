@@ -158,4 +158,88 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("x", o.getString("a"));
     assertEquals(2, o.getInt("b"));
   }
+
+  private static final String MAP_OBJ =
+      "{\"mappings\":{\"properties\":{\"o\":{\"properties\":{\"a\":{\"type\":\"keyword\"},"
+          + "\"b\":{\"type\":\"integer\"}}}}}}";
+
+  /** Round 2 bug 1: after stats, rename + a reordering fields wrote the source names. */
+  @Test
+  public void testRenameThenReorderAfterStatsWritesNewNames() throws IOException {
+    put("/collect_t_rn_src", MAP_AB);
+    put("/collect_t_rn_src/_doc/1?refresh=true", "{\"a\":\"h1\",\"b\":1}");
+    put(
+        "/collect_t_rn_dst",
+        "{\"mappings\":{\"dynamic\":\"strict\",\"properties\":{\"host\":{\"type\":\"keyword\"},"
+            + "\"c\":{\"type\":\"long\"}}}}");
+    executeQuery(
+        "source=collect_t_rn_src | stats count() as c by a | rename a as host | fields host, c"
+            + " | collect index=collect_t_rn_dst id=host");
+    JSONObject src = source("collect_t_rn_dst");
+    assertEquals("h1", src.getString("host"));
+    assertEquals(1, src.getInt("c"));
+  }
+
+  /** Round 2 bug 2: a computed dotted column next to its object was silently dropped. */
+  @Test
+  public void testComputedMemberIsWrittenIntoTheObject() throws IOException {
+    put("/collect_t_mem_src", MAP_OBJ);
+    put("/collect_t_mem_dst", MAP_OBJ);
+    put("/collect_t_mem_src/_doc/1?refresh=true", "{\"o\":{\"a\":\"x\",\"b\":2}}");
+    executeQuery(
+        "source=collect_t_mem_src | eval `o.w` = 'EXTRA' | fields o, `o.w`"
+            + " | collect index=collect_t_mem_dst");
+    JSONObject o = source("collect_t_mem_dst").getJSONObject("o");
+    assertEquals("x", o.getString("a"));
+    assertEquals(2, o.getInt("b"));
+    assertEquals("EXTRA", o.getString("w"));
+  }
+
+  /** Round 2 bug 3: after rename o as k, the old o.* columns were written next to k. */
+  @Test
+  public void testRenamedObjectIsWrittenOnce() throws IOException {
+    put("/collect_t_ren_src", MAP_OBJ);
+    put(
+        "/collect_t_ren_dst",
+        "{\"mappings\":{\"dynamic\":\"strict\",\"properties\":{\"k\":{\"properties\":{"
+            + "\"a\":{\"type\":\"keyword\"},\"b\":{\"type\":\"integer\"}}}}}}");
+    put("/collect_t_ren_src/_doc/1?refresh=true", "{\"o\":{\"a\":\"x\",\"b\":2}}");
+    executeQuery("source=collect_t_ren_src | rename o as k | collect index=collect_t_ren_dst");
+    JSONObject src = source("collect_t_ren_dst");
+    assertEquals(1, src.length());
+    assertEquals("x", src.getJSONObject("k").getString("a"));
+  }
+
+  /** Round 2 bug 5: the values of a multi-valued date field were not written as ISO. */
+  @Test
+  public void testMultiValuedDateIsIso() throws IOException {
+    String mapping = "{\"mappings\":{\"properties\":{\"t\":{\"type\":\"date\"}}}}";
+    put("/collect_t_mv_src", mapping);
+    put("/collect_t_mv_dst", mapping);
+    put(
+        "/collect_t_mv_src/_doc/1?refresh=true",
+        "{\"t\":[\"2026-11-23T10:00:00Z\",\"2026-11-24T10:00:00Z\"]}");
+    executeQuery("source=collect_t_mv_src | collect index=collect_t_mv_dst");
+    JSONArray t = source("collect_t_mv_dst").getJSONArray("t");
+    assertEquals("2026-11-23T10:00:00Z", t.getString(0));
+    assertEquals("2026-11-24T10:00:00Z", t.getString(1));
+  }
+
+  /** N3: a struct computed from source structs (coalesce) writes its timestamps as ISO. */
+  @Test
+  public void testComputedStructTimestampIsIso() throws IOException {
+    put(
+        "/collect_t_co_src",
+        "{\"mappings\":{\"properties\":{\"h\":{\"properties\":{\"ts\":{\"type\":\"date\"}}},"
+            + "\"g\":{\"properties\":{\"ts\":{\"type\":\"date\"}}}}}}");
+    put(
+        "/collect_t_co_dst",
+        "{\"mappings\":{\"properties\":{\"c\":{\"properties\":{\"ts\":{\"type\":\"date\"}}}}}}");
+    put("/collect_t_co_src/_doc/1?refresh=true", "{\"g\":{\"ts\":\"2026-11-23T10:00:00Z\"}}");
+    executeQuery(
+        "source=collect_t_co_src | eval c = coalesce(h, g) | fields c"
+            + " | collect index=collect_t_co_dst");
+    assertEquals(
+        "2026-11-23T10:00:00Z", source("collect_t_co_dst").getJSONObject("c").getString("ts"));
+  }
 }

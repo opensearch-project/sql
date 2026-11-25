@@ -56,6 +56,7 @@ public class EnumerableCollectSinkRule extends ConverterRule {
         collect.getTable(),
         collect.getIdFields(),
         collect.getFieldNames(),
-        collect.getMemberTypes());
+        collect.getMemberTypes(),
+        collect.getFlattenedColumns());
   }
 }

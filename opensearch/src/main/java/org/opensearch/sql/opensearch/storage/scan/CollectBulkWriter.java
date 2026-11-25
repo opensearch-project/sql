@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongConsumer;
 import org.apache.calcite.rel.type.RelDataType;
 import org.opensearch.OpenSearchStatusException;
@@ -50,6 +51,7 @@ final class CollectBulkWriter {
   private final Boolean scalarRow;
 
   private Map<String, RelDataType> memberTypes = Map.of();
+  private Set<String> flattenedColumns = Set.of();
   private LongConsumer sleeper = CollectBulkWriter::sleep;
   private BulkRequest bulk = new BulkRequest();
   private long written = 0;
@@ -99,6 +101,12 @@ final class CollectBulkWriter {
     return this;
   }
 
+  /** Dotted columns that copy a member of another column, and so are not written. */
+  CollectBulkWriter withFlattenedColumns(Set<String> flattenedColumns) {
+    this.flattenedColumns = flattenedColumns;
+    return this;
+  }
+
   CollectBulkWriter withSleeper(LongConsumer sleeper) {
     this.sleeper = sleeper;
     return this;
@@ -110,7 +118,8 @@ final class CollectBulkWriter {
         scalarRow != null
             ? CollectDocs.rowValues(row, scalarRow)
             : (row instanceof Object[] arr) ? arr : new Object[] {row};
-    Map<String, Object> doc = CollectDocs.toDocument(names, types, values, memberTypes);
+    Map<String, Object> doc =
+        CollectDocs.toDocument(names, types, values, memberTypes, flattenedColumns);
     if (doc == null) {
       return;
     }

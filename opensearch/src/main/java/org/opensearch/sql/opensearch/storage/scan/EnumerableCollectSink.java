@@ -8,6 +8,7 @@ package org.opensearch.sql.opensearch.storage.scan;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.Getter;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.enumerable.EnumerableRelImplementor;
@@ -62,6 +63,9 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
    */
   private final Map<String, RelDataType> memberTypes;
 
+  /** Dotted columns not written; see {@link LogicalCollectSink#getFlattenedColumns}. */
+  private final Set<String> flattenedColumns;
+
   /** Whether the input's rows are bare column values (single column), set by {@link #implement}. */
   private Boolean scalarRow;
 
@@ -72,7 +76,8 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
       RelOptTable table,
       List<String> idFields,
       List<String> fieldNames,
-      Map<String, RelDataType> memberTypes) {
+      Map<String, RelDataType> memberTypes,
+      Set<String> flattenedColumns) {
     super(cluster, traitSet, input);
     this.table = table;
     this.osIndex = table.unwrap(OpenSearchIndex.class);
@@ -80,6 +85,7 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
     this.idFields = List.copyOf(idFields);
     this.fieldNames = List.copyOf(fieldNames);
     this.memberTypes = Map.copyOf(memberTypes);
+    this.flattenedColumns = Set.copyOf(flattenedColumns);
     if (fieldNames.size() != input.getRowType().getFieldCount()) {
       throw new IllegalStateException(
           "collect: planned input has "
@@ -97,7 +103,14 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
   @Override
   public RelNode copy(RelTraitSet traitSet, List<RelNode> inputs) {
     return new EnumerableCollectSink(
-        getCluster(), traitSet, sole(inputs), table, idFields, fieldNames, memberTypes);
+        getCluster(),
+        traitSet,
+        sole(inputs),
+        table,
+        idFields,
+        fieldNames,
+        memberTypes,
+        flattenedColumns);
   }
 
   @Override
@@ -135,7 +148,8 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
                 idFields,
                 BATCH_SIZE,
                 scalarRow)
-            .withMemberTypes(memberTypes);
+            .withMemberTypes(memberTypes)
+            .withFlattenedColumns(flattenedColumns);
     try (var rows = input.enumerator()) {
       while (rows.moveNext()) {
         writer.add(rows.current());

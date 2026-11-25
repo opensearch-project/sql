@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.sql.type.SqlTypeName;
@@ -47,50 +48,85 @@ final class CollectDocs {
    *
    * <p>The index row type lists each object field twice: the struct column {@code a} and one column
    * per leaf ({@code a.b}). Only the struct column is written, because writing both makes the field
-   * hold the value twice, and a dotted key cannot be written into a {@code nested} mapping. A
-   * dotted column whose parent column is absent (an explicit field list) is written as given.
+   * hold the value twice, and a dotted key cannot be written into a {@code nested} mapping. Other
+   * dotted columns ({@code eval a.c = ...}) are written into the parent object when the parent
+   * column is an object, and as given otherwise.
    */
   static Map<String, Object> toDocument(
       List<String> names, List<RelDataType> types, Object[] values) {
-    return toDocument(names, types, values, Map.of());
+    return toDocument(names, types, values, Map.of(), Set.of());
   }
 
   /**
    * @param memberTypes types of struct members by dotted path, used when the input has no dotted
    *     column for a member (the struct was projected alone); a dotted input column wins
+   * @param flattenedColumns dotted columns that copy a member of another column; not written
    */
   static Map<String, Object> toDocument(
       List<String> names,
       List<RelDataType> types,
       Object[] values,
-      Map<String, RelDataType> memberTypes) {
+      Map<String, RelDataType> memberTypes,
+      Set<String> flattenedColumns) {
     Map<String, RelDataType> typeByPath = new HashMap<>(memberTypes);
     for (int i = 0; i < names.size(); i++) {
       typeByPath.put(names.get(i), types.get(i));
     }
     Map<String, Object> doc = new LinkedHashMap<>();
+    Map<String, Object> dotted = new LinkedHashMap<>();
     for (int i = 0; i < names.size() && i < values.length; i++) {
       String name = names.get(i);
       if (values[i] == null
           || OpenSearchIndex.METADATAFIELD_TYPE_MAP.containsKey(name)
-          || hasParentColumn(name, typeByPath)) {
+          || flattenedColumns.contains(name)) {
         continue;
       }
       Object v = toJson(values[i], types.get(i), name, typeByPath);
       if (v != null) {
-        doc.put(name, v);
+        (parentColumn(name, names) != null ? dotted : doc).put(name, v);
       }
     }
+    // After the parents, so a computed member (eval h.n = h.n * 2) replaces the parent's own.
+    dotted.forEach((name, v) -> putMember(doc, name, parentColumn(name, names), v));
     return doc.isEmpty() ? null : doc;
   }
 
-  private static boolean hasParentColumn(String name, Map<String, RelDataType> columns) {
-    for (int dot = name.indexOf('.'); dot > 0; dot = name.indexOf('.', dot + 1)) {
-      if (columns.containsKey(name.substring(0, dot))) {
-        return true;
+  /** The longest other column that {@code name} is a dotted member of, or null. */
+  private static String parentColumn(String name, List<String> names) {
+    for (int dot = name.lastIndexOf('.'); dot > 0; dot = name.lastIndexOf('.', dot - 1)) {
+      if (names.contains(name.substring(0, dot))) {
+        return name.substring(0, dot);
       }
     }
-    return false;
+    return null;
+  }
+
+  /**
+   * Writes {@code v} at its path inside the parent column's object. When the parent is not an
+   * object in this row (a scalar, an array, or null), the column is written under its dotted name,
+   * as without a parent, and the destination's mapping decides.
+   */
+  @SuppressWarnings("unchecked")
+  private static void putMember(Map<String, Object> doc, String name, String parent, Object v) {
+    Object node = doc.get(parent);
+    if (!(node instanceof Map)) {
+      doc.put(name, v);
+      return;
+    }
+    Map<String, Object> obj = (Map<String, Object>) node;
+    String[] path = name.substring(parent.length() + 1).split("\\.");
+    for (int k = 0; k < path.length - 1; k++) {
+      Object child = obj.get(path[k]);
+      if (child == null) {
+        child = new LinkedHashMap<String, Object>();
+        obj.put(path[k], child);
+      } else if (!(child instanceof Map)) {
+        doc.put(name, v);
+        return;
+      }
+      obj = (Map<String, Object>) child;
+    }
+    obj.put(path[path.length - 1], v);
   }
 
   /** Converts a runtime value to something XContent can write. */
@@ -164,7 +200,10 @@ final class CollectDocs {
       value = Arrays.asList(arr);
     }
     if (value instanceof List<?> list) {
-      RelDataType component = type != null ? type.getComponentType() : null;
+      // A multi-valued OpenSearch field keeps its scalar type (TIMESTAMP, not ARRAY): its elements
+      // have that type.
+      RelDataType component =
+          type == null ? null : type.getComponentType() != null ? type.getComponentType() : type;
       List<Object> out = new ArrayList<>(list.size());
       for (Object o : list) {
         // Elements of an array of objects keep the array's path: n.ts is the leaf of every n[i].
