@@ -309,6 +309,24 @@ class OpenSearchExecutionEngineTest {
             new SQLException("exception while executing query", blocked)));
   }
 
+  /**
+   * Round 2 bug 9 and N2: every OpenSearch exception keeps its own type and status, as core returns
+   * it for a plain request (a destination deleted mid-write gave the SQLException prefix).
+   */
+  @Test
+  void execution_failure_surfaces_any_opensearch_exception() {
+    for (RuntimeException cause :
+        List.of(
+            new org.opensearch.index.IndexNotFoundException("dest"),
+            new org.opensearch.OpenSearchSecurityException(
+                "no permissions", RestStatus.FORBIDDEN))) {
+      assertSame(
+          cause,
+          OpenSearchExecutionEngine.executionFailure(
+              new SQLException("exception while executing query", new RuntimeException(cause))));
+    }
+  }
+
   @Test
   void execution_failure_wraps_other_sql_exceptions() {
     SQLException sql = new SQLException("exception while executing query");
