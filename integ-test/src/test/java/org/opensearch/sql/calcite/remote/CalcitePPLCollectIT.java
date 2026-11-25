@@ -127,10 +127,14 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   @Test
   public void testCollectFailsOnWriteBlockedDestination() throws IOException {
     seed("collect_src_block");
-    for (String block :
-        new String[] {
-          "index.blocks.write", "index.blocks.read_only", "index.blocks.read_only_allow_delete"
-        }) {
+    // N2: the same status, type and message as a plain index request against the block.
+    String[][] blocks = {
+      {"index.blocks.write", "403", "FORBIDDEN/8/index write (api)"},
+      {"index.blocks.read_only", "403", "FORBIDDEN/5/index read-only (api)"},
+      {"index.blocks.read_only_allow_delete", "429", "TOO_MANY_REQUESTS/12/disk usage exceeded"}
+    };
+    for (String[] b : blocks) {
+      String block = b[0];
       String dest = "collect_dest_block_" + block.substring(block.lastIndexOf('.') + 1);
       createIndex(dest, "{\"settings\":{\"" + block + "\":true}," + MAPPING.substring(1));
       try {
@@ -138,9 +142,9 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
           Exception e =
               assertQueryFails(
                   "source=collect_src_block | fields id | collect index=" + dest + suffix);
-          verifyErrorMessageContains(e, "[" + dest + "]");
-          verifyErrorMessageContains(e, block);
-          assertEquals(403, status(e));
+          verifyErrorMessageContains(e, "index [" + dest + "] blocked by: [" + b[2]);
+          verifyErrorMessageContains(e, "ClusterBlockException");
+          assertEquals(Integer.parseInt(b[1]), status(e));
         }
       } finally {
         Request unblock = new Request("PUT", "/" + dest + "/_settings");
@@ -148,6 +152,36 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
         client().performRequest(unblock);
       }
       assertEquals(0L, count(dest));
+    }
+  }
+
+  /**
+   * Round 2 bug 8: behind a rollover alias, an old write-blocked generation made collect fail with
+   * 403 although the write goes only to the alias's write index.
+   */
+  @Test
+  public void testCollectChecksOnlyTheWriteIndexOfAnAlias() throws IOException {
+    seed("collect_src_rollover");
+    createIndex(
+        "collect_dest_gen1", "{\"settings\":{\"index.blocks.write\":true}," + MAPPING.substring(1));
+    createIndex("collect_dest_gen2", MAPPING);
+    Request alias = new Request("POST", "/_aliases");
+    alias.setJsonEntity(
+        "{\"actions\":[{\"add\":{\"index\":\"collect_dest_gen1\",\"alias\":\"collect_dest_ro\","
+            + "\"is_write_index\":false}},{\"add\":{\"index\":\"collect_dest_gen2\","
+            + "\"alias\":\"collect_dest_ro\",\"is_write_index\":true}}]}");
+    client().performRequest(alias);
+    try {
+      assertEquals(
+          3L,
+          rowsWritten(
+              executeQuery(
+                  "source=collect_src_rollover | fields id | collect index=collect_dest_ro")));
+      assertEquals(3L, count("collect_dest_gen2"));
+    } finally {
+      Request unblock = new Request("PUT", "/collect_dest_gen1/_settings");
+      unblock.setJsonEntity("{\"index.blocks.write\":false}");
+      client().performRequest(unblock);
     }
   }
 

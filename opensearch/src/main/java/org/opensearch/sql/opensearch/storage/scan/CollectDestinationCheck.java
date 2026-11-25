@@ -5,16 +5,20 @@
 
 package org.opensearch.sql.opensearch.storage.scan;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
-import org.opensearch.OpenSearchStatusException;
+import org.opensearch.OpenSearchException;
 import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
 import org.opensearch.action.support.IndicesOptions;
+import org.opensearch.cluster.block.ClusterBlock;
+import org.opensearch.cluster.block.ClusterBlockException;
+import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.common.settings.Settings;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.indices.SystemIndexRegistry;
 import org.opensearch.sql.exception.SemanticCheckException;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
@@ -39,6 +43,13 @@ public final class CollectDestinationCheck {
           IndexMetadata.SETTING_READ_ONLY,
           IndexMetadata.SETTING_READ_ONLY_ALLOW_DELETE);
 
+  /** The cluster block each of {@link #WRITE_BLOCKS} sets. */
+  private static final List<ClusterBlock> BLOCKS =
+      List.of(
+          IndexMetadata.INDEX_WRITE_BLOCK,
+          IndexMetadata.INDEX_READ_ONLY_BLOCK,
+          IndexMetadata.INDEX_READ_ONLY_ALLOW_DELETE_BLOCK);
+
   private CollectDestinationCheck() {}
 
   public static void check(OpenSearchClient client, String name) {
@@ -59,21 +70,55 @@ public final class CollectDestinationCheck {
                 Stream.concat(Stream.of(IndexMetadata.SETTING_INDEX_HIDDEN), WRITE_BLOCKS.stream())
                     .toArray(String[]::new))
             .get();
-    for (Map.Entry<String, Settings> e : response.getIndexToSettings().entrySet()) {
+    Map<String, Settings> targets = response.getIndexToSettings();
+    if (!targets.containsKey(name)) {
+      // An alias: the bulk write goes to its write index only, so the other indices behind it
+      // (older rollover generations, often write-blocked) are not checked.
+      String writeIndex = writeIndex(node.get(), name);
+      if (writeIndex != null && targets.containsKey(writeIndex)) {
+        targets = Map.of(writeIndex, targets.get(writeIndex));
+      }
+    }
+    for (Map.Entry<String, Settings> e : targets.entrySet()) {
       refuseIfSystemOrHidden(name, e.getKey(), e.getValue());
       refuseIfWriteBlocked(e.getKey(), e.getValue());
     }
   }
 
-  /** The bulk write would fail with the same 403; fail before any row is read or written. */
+  /**
+   * The index a write to alias {@code alias} goes to: the one marked {@code is_write_index}, or the
+   * only index of the alias. Null when there is none, or when the caller may not read the alias
+   * (then every index behind it is checked).
+   */
+  private static String writeIndex(NodeClient node, String alias) {
+    Map<String, List<AliasMetadata>> aliases;
+    try {
+      aliases = node.admin().indices().prepareGetAliases(alias).get().getAliases();
+    } catch (OpenSearchException e) {
+      return null;
+    }
+    List<String> indices = new ArrayList<>();
+    for (Map.Entry<String, List<AliasMetadata>> e : aliases.entrySet()) {
+      for (AliasMetadata a : e.getValue()) {
+        if (a.alias().equals(alias)) {
+          if (Boolean.TRUE.equals(a.writeIndex())) {
+            return e.getKey();
+          }
+          indices.add(e.getKey());
+        }
+      }
+    }
+    return indices.size() == 1 ? indices.get(0) : null;
+  }
+
+  /**
+   * The bulk write would fail on the same block; fail before any row is read or written, with the
+   * exception OpenSearch gives a plain index request (403, or 429 for read_only_allow_delete).
+   */
   private static void refuseIfWriteBlocked(String index, Settings settings) {
-    for (String block : WRITE_BLOCKS) {
-      if (settings.getAsBoolean(block, false)) {
-        throw new OpenSearchStatusException(
-            String.format(
-                "collect cannot write to index [%s]: writes are blocked by [%s]=true",
-                index, block),
-            RestStatus.FORBIDDEN);
+    for (int i = 0; i < WRITE_BLOCKS.size(); i++) {
+      if (settings.getAsBoolean(WRITE_BLOCKS.get(i), false)) {
+        throw new ClusterBlockException(Map.of(index, Set.of(BLOCKS.get(i))));
       }
     }
   }
