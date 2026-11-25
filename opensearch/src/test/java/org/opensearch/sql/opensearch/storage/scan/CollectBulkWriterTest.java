@@ -20,6 +20,7 @@ import java.util.function.Function;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.junit.jupiter.api.Test;
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.bulk.BulkItemResponse;
@@ -27,8 +28,10 @@ import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
 
@@ -227,6 +230,61 @@ class CollectBulkWriterTest {
     assertTrue(
         slept.stream().mapToLong(Long::longValue).sum() <= CollectBulkWriter.MAX_BACKOFF_MILLIS,
         slept.toString());
+  }
+
+  /**
+   * Round 2 bug 7 (and bug 11, the REST client had no such retry): a whole-request rejection is
+   * retried by the writer, from the same budget as rejected items.
+   */
+  @Test
+  void wholeRequestRejectionIsRetriedThenSucceeds() {
+    List<Long> slept = new ArrayList<>();
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    BulkResponse ok = new BulkResponse(new BulkItemResponse[0], 1);
+    when(c.bulk(any()))
+        .thenThrow(new OpenSearchRejectedExecutionException("rejected"))
+        .thenThrow(new OpenSearchStatusException("busy", RestStatus.TOO_MANY_REQUESTS))
+        .thenReturn(ok);
+    CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(slept::add);
+    w.add(new Object[] {"a", 1L});
+    w.finish();
+    assertEquals(2, slept.size());
+  }
+
+  /** Round 2 bug 7: item and whole-request retries nested, about 44 s of sleep per batch. */
+  @Test
+  void itemAndWholeRequestRetriesShareOneBudget() {
+    List<Long> slept = new ArrayList<>();
+    OpenSearchClient items = client(i -> failure(RestStatus.TOO_MANY_REQUESTS, "busy"));
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    int[] calls = {0};
+    when(c.bulk(any()))
+        .thenAnswer(
+            inv -> {
+              if (calls[0]++ % 2 == 1) {
+                throw new OpenSearchRejectedExecutionException("rejected");
+              }
+              return items.bulk(inv.getArgument(0));
+            });
+    CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(slept::add);
+    w.add(new Object[] {"a", 1L});
+    RuntimeException e = assertThrows(RuntimeException.class, w::finish);
+    assertEquals(RestStatus.TOO_MANY_REQUESTS, ExceptionsHelper.status(e));
+    assertTrue(
+        slept.stream().mapToLong(Long::longValue).sum() <= CollectBulkWriter.MAX_BACKOFF_MILLIS,
+        slept.toString());
+  }
+
+  /** A non-retryable whole-request failure surfaces unchanged, after no sleep. */
+  @Test
+  void wholeRequestBlockIsNotRetried() {
+    List<Long> slept = new ArrayList<>();
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    when(c.bulk(any())).thenThrow(new IndexNotFoundException("dest"));
+    CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(slept::add);
+    w.add(new Object[] {"a", 1L});
+    assertThrows(IndexNotFoundException.class, w::finish);
+    assertEquals(List.of(), slept);
   }
 
   /** Would have caught review bug 11: with SCALAR row format the row is the single value. */

@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongConsumer;
 import org.apache.calcite.rel.type.RelDataType;
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.bulk.BackoffPolicy;
@@ -20,6 +21,7 @@ import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
 
@@ -33,9 +35,10 @@ final class CollectBulkWriter {
   record Result(long rowsWritten, long rowsFailed) {}
 
   /**
-   * Upper bound on the total time one batch sleeps between retries of rejected (429) items; past it
-   * the rejection fails the query. shortcut: the sleep still blocks the SQL worker thread, which
-   * the synchronous bulk call blocks anyway; the bound keeps the stall short.
+   * Upper bound on the total time one batch sleeps between retries of rejections (429 items or a
+   * rejected whole request, one shared budget); past it the rejection fails the query. shortcut:
+   * the sleep still blocks the SQL worker thread, which the synchronous bulk call blocks anyway;
+   * the bound keeps the stall short.
    */
   static final long MAX_BACKOFF_MILLIS = 5000;
 
@@ -164,7 +167,18 @@ final class CollectBulkWriter {
     java.util.Iterator<Long> backoff = boundedBackoff().iterator();
     long okInBatch = 0;
     while (true) {
-      BulkResponse response = client.bulk(pending);
+      BulkResponse response;
+      try {
+        response = client.bulk(pending);
+      } catch (RuntimeException e) {
+        // A whole-request rejection (indexing pressure, full write queue) happens before any item
+        // runs, so resending the same request cannot duplicate rows. It shares the batch's budget.
+        if (isRejection(e) && backoff.hasNext()) {
+          sleeper.accept(backoff.next());
+          continue;
+        }
+        throw e;
+      }
       BulkRequest retry = new BulkRequest();
       BulkItemResponse firstFailure = null;
       long failed = 0;
@@ -200,6 +214,11 @@ final class CollectBulkWriter {
       sleeper.accept(backoff.next());
       pending = retry;
     }
+  }
+
+  private static boolean isRejection(RuntimeException e) {
+    return ExceptionsHelper.unwrap(e, OpenSearchRejectedExecutionException.class) != null
+        || ExceptionsHelper.status(e) == RestStatus.TOO_MANY_REQUESTS;
   }
 
   /**

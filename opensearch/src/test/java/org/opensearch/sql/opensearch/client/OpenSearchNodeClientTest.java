@@ -55,7 +55,6 @@ import org.opensearch.action.admin.indices.exists.indices.IndicesExistsResponse;
 import org.opensearch.action.admin.indices.get.GetIndexResponse;
 import org.opensearch.action.admin.indices.mapping.get.GetMappingsResponse;
 import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
-import org.opensearch.action.bulk.BackoffPolicy;
 import org.opensearch.action.bulk.BulkItemResponse;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
@@ -933,31 +932,19 @@ class OpenSearchNodeClientTest {
             NamedXContentRegistry.EMPTY, DeprecationHandler.THROW_UNSUPPORTED_OPERATION, mappings);
   }
 
-  private OpenSearchNodeClient bulkClientWithoutBackoffDelay() {
-    OpenSearchNodeClient nodeClientUnderTest = new OpenSearchNodeClient(nodeClient, remoteClusters);
-    nodeClientUnderTest.bulkBackoff = BackoffPolicy.constantBackoff(TimeValue.ZERO, 2);
-    return nodeClientUnderTest;
-  }
-
+  /**
+   * Round 2 bug 7: the client retried whole-request rejections inside each of the writer's item
+   * retries (nested budgets). The writer now owns every retry; the client surfaces the rejection.
+   */
   @Test
-  void bulk_retries_whole_request_rejection_then_succeeds() {
-    BulkResponse ok = new BulkResponse(new BulkItemResponse[0], 1);
+  void bulk_surfaces_whole_request_rejection_without_retrying() {
     when(nodeClient.bulk(any(BulkRequest.class)).actionGet())
         .thenThrow(new OpenSearchRejectedExecutionException("rejected"))
-        .thenReturn(ok);
-
-    assertEquals(ok, bulkClientWithoutBackoffDelay().bulk(new BulkRequest()));
-  }
-
-  @Test
-  void bulk_surfaces_whole_request_rejection_as_429_when_retries_run_out() {
-    when(nodeClient.bulk(any(BulkRequest.class)).actionGet())
-        .thenThrow(new OpenSearchRejectedExecutionException("rejected"));
+        .thenReturn(new BulkResponse(new BulkItemResponse[0], 1));
 
     OpenSearchRejectedExecutionException e =
         assertThrows(
-            OpenSearchRejectedExecutionException.class,
-            () -> bulkClientWithoutBackoffDelay().bulk(new BulkRequest()));
+            OpenSearchRejectedExecutionException.class, () -> client.bulk(new BulkRequest()));
     assertEquals(RestStatus.TOO_MANY_REQUESTS, ExceptionsHelper.status(e));
   }
 
