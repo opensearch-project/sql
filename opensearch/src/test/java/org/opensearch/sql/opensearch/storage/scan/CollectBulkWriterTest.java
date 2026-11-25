@@ -6,6 +6,7 @@
 package org.opensearch.sql.opensearch.storage.scan;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -113,8 +114,10 @@ class CollectBulkWriterTest {
         assertThrows(OpenSearchStatusException.class, () -> w.add(new Object[] {null, 1L}));
     assertEquals(RestStatus.BAD_REQUEST, e.status());
     assertTrue(e.getMessage().contains("rows_written=4"), e.getMessage());
-    assertTrue(e.getMessage().contains("rows_failed=1"), e.getMessage());
     assertTrue(e.getMessage().contains("all null"), e.getMessage());
+    // N1: an unsupported input fails the query; it is not a rejected row, so no rows_failed.
+    assertTrue(e.getMessage().startsWith("collect does not support rows whose id"), e.getMessage());
+    assertFalse(e.getMessage().contains("rows_failed"), e.getMessage());
   }
 
   /** Would have caught T13: a user with no write grant on dest got HTTP 200 and 0 rows. */

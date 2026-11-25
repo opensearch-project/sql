@@ -135,13 +135,15 @@ final class CollectBulkWriter {
       if (idValues.stream().allMatch(Objects::isNull)) {
         // All rows with a null key would share one _id and silently overwrite each other. Earlier
         // batches are already written, so the error says how many rows landed.
+        // An unsupported input, not a row the destination rejected: no rows_failed count.
         throw new OpenSearchStatusException(
-            "collect failed: rows_written="
-                + written
-                + " rows_failed=1 (a row whose id field(s) "
+            "collect does not support rows whose id field(s) "
                 + idFields
-                + " are all null has no identity; rows already written stay). Filter these rows"
-                + " out (where isnotnull(...)) or give them a value (fillnull) before collect.",
+                + " are all null: such a row has no identity. Filter these rows out (where"
+                + " isnotnull(...)) or give them a value (fillnull) before collect. The query"
+                + " stopped after rows_written="
+                + written
+                + "; those rows stay in the destination.",
             RestStatus.BAD_REQUEST);
       }
       req.id(CollectDocs.documentId(idValues)).opType(DocWriteRequest.OpType.INDEX);
