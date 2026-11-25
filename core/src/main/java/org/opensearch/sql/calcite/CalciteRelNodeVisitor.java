@@ -533,9 +533,31 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       // Force the projection on a rename: without it, Calcite omits the project node when the
       // columns are unchanged (same fields and order), so an alias like COUNT(*) AS cnt is lost.
       boolean force = isRenameFieldsProject(expandedFields, currentFields);
+      List<String> names = projectedNames(expandedFields, currentFields);
       context.relBuilder.project(expandedFields, ImmutableList.of(), force);
+      // Calcite merges this project into the one below and, when the merged result is an identity
+      // over its input (a rename then a reordering `fields` over stats), drops it with its names.
+      if (names.stream().filter(Objects::nonNull).distinct().count()
+          == names.stream().filter(Objects::nonNull).count()) {
+        context.relBuilder.rename(names);
+      }
     }
     return context.relBuilder.peek();
+  }
+
+  /** The names the projection must output: an alias, the referenced column's, or null (keep). */
+  private static List<String> projectedNames(List<RexNode> fields, List<String> currentFields) {
+    List<String> names = new ArrayList<>(fields.size());
+    for (RexNode r : fields) {
+      if (r.getKind() == AS) {
+        names.add(((RexLiteral) ((RexCall) r).getOperands().get(1)).getValueAs(String.class));
+      } else if (r instanceof RexInputRef ref) {
+        names.add(currentFields.get(ref.getIndex()));
+      } else {
+        names.add(null);
+      }
+    }
+    return names;
   }
 
   private static boolean isRenameFieldsProject(List<RexNode> fields, List<String> currentFields) {

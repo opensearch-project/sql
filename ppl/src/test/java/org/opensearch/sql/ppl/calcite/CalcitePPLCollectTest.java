@@ -137,6 +137,25 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
         ((LogicalCollectSink) root.copy(root.getTraitSet(), root.getInputs())).getFieldNames());
   }
 
+  /** Round 2 bug 1: after stats, a rename plus a reordering fields wrote the source names. */
+  @Test
+  public void testCollectKeepsRenameWhenFieldsReordersStatsOutput() {
+    for (String tail :
+        List.of(
+            "rename DEPTNO as dept | fields dept, c",
+            "eval dept = DEPTNO | fields dept, c",
+            "rename c as cnt, DEPTNO as dept | fields dept, cnt")) {
+      LogicalCollectSink root =
+          (LogicalCollectSink)
+              getRelNode(
+                  "source=EMP | stats count() as c by DEPTNO | "
+                      + tail
+                      + " | collect index=DEST id=dept");
+      assertEquals(tail, "dept", root.getFieldNames().get(0));
+      assertEquals(tail, root.getInput().getRowType().getFieldNames(), root.getFieldNames());
+    }
+  }
+
   @Test
   public void testCollectIdFieldMustBeAnInputColumn() {
     assertSemanticError("source=EMP | fields ENAME | collect index=DEST id=EMPNO", "EMPNO");
