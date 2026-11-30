@@ -144,7 +144,11 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
                 osIndex.getClient(),
                 indexName,
                 fieldNames,
-                fields.stream().map(RelDataTypeField::getType).toList(),
+                CollectDocs.withDestinationTypes(
+                    fieldNames,
+                    fields.stream().map(RelDataTypeField::getType).toList(),
+                    table.getRowType(),
+                    getCluster().getTypeFactory()),
                 idFields,
                 BATCH_SIZE,
                 scalarRow)

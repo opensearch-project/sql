@@ -22,6 +22,8 @@ import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.type.SqlTypeFactoryImpl;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.junit.jupiter.api.Test;
+import org.opensearch.sql.calcite.type.AbstractExprRelDataType;
+import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 
 /**
  * Unit tests for ArrayFunctionImpl.
@@ -379,6 +381,26 @@ public class ArrayFunctionImplTest {
         new ExplicitOperatorBinding(
             typeFactory, SqlLibraryOperators.ARRAY, Arrays.asList(operandTypes));
     return new ArrayFunctionImpl().getReturnTypeInference().inferReturnType(binding);
+  }
+
+  /** array(ts) keeps the timestamp type for one operand, as array(ts, ts) does for two. */
+  @Test
+  public void testSingleUdtOperandKeepsItsTypeAsElementType() {
+    OpenSearchTypeFactory tf = OpenSearchTypeFactory.TYPE_FACTORY;
+    RelDataType ts = tf.createUDT(OpenSearchTypeFactory.ExprUDT.EXPR_TIMESTAMP);
+    for (List<RelDataType> operands : List.of(List.of(ts), List.of(ts, ts))) {
+      ExplicitOperatorBinding binding =
+          new ExplicitOperatorBinding(tf, SqlLibraryOperators.ARRAY, operands);
+      RelDataType component =
+          new ArrayFunctionImpl()
+              .getReturnTypeInference()
+              .inferReturnType(binding)
+              .getComponentType();
+      assertTrue(
+          component instanceof AbstractExprRelDataType<?> udt
+              && udt.getUdt() == OpenSearchTypeFactory.ExprUDT.EXPR_TIMESTAMP,
+          operands.size() + " operand(s): " + component);
+    }
   }
 
   private static RelDataTypeFactory newTypeFactory() {

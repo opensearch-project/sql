@@ -18,7 +18,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.locationtech.jts.geom.Point;
@@ -228,10 +230,47 @@ final class CollectDocs {
     return type.getSqlTypeName() == SqlTypeName.TIMESTAMP;
   }
 
-  /** PPL timestamps are UTC strings {@code yyyy-MM-dd HH:mm:ss[.fraction]}. */
+  /** PPL's timestamp text, {@code yyyy-MM-dd HH:mm:ss[.fraction]}, or already ISO. */
+  private static final Pattern PPL_TIMESTAMP =
+      Pattern.compile("\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z?");
+
+  /**
+   * PPL timestamps are UTC strings {@code yyyy-MM-dd HH:mm:ss[.fraction]}. Any other string (such
+   * as the text of a list) is returned unchanged.
+   */
   private static String toIsoUtc(String s) {
+    if (!PPL_TIMESTAMP.matcher(s).matches()) {
+      return s;
+    }
     String iso = s.indexOf('T') >= 0 ? s : s.replace(' ', 'T');
     return iso.endsWith("Z") ? iso : iso + "Z";
+  }
+
+  /**
+   * The types to write the columns with. {@code list()} and {@code values()} return their values as
+   * strings, so the column type cannot say that they are timestamps; a list column written to a
+   * timestamp field of the destination is written as a list of timestamps instead.
+   *
+   * @param destRow the destination index's fields and their types
+   */
+  static List<RelDataType> withDestinationTypes(
+      List<String> names,
+      List<RelDataType> types,
+      RelDataType destRow,
+      RelDataTypeFactory typeFactory) {
+    List<RelDataType> out = new ArrayList<>(types);
+    for (int i = 0; i < names.size(); i++) {
+      RelDataType component = types.get(i).getComponentType();
+      RelDataTypeField dest = destRow.getField(names.get(i), true, false);
+      if (component != null
+          && !isTimestamp(component)
+          && SqlTypeName.CHAR_TYPES.contains(component.getSqlTypeName())
+          && dest != null
+          && isTimestamp(dest.getType())) {
+        out.set(i, typeFactory.createArrayType(dest.getType(), -1));
+      }
+    }
+    return out;
   }
 
   /**

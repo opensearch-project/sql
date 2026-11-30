@@ -23,6 +23,7 @@ import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.type.SqlReturnTypeInference;
 import org.apache.calcite.sql.type.SqlTypeName;
+import org.opensearch.sql.calcite.type.AbstractExprRelDataType;
 import org.opensearch.sql.expression.function.ImplementorUDF;
 import org.opensearch.sql.expression.function.UDFOperandMetadata;
 
@@ -49,6 +50,12 @@ public class ArrayFunctionImpl extends ImplementorUDF {
         RelDataType originalType =
             SqlLibraryOperators.ARRAY.getReturnTypeInference().inferReturnType(sqlOperatorBinding);
         RelDataType innerType = originalType.getComponentType();
+        // Calcite takes the element type from leastRestrictive, which keeps an OpenSearch UDT
+        // (timestamp, date, ip...) only for two or more operands; keep it for one too.
+        if (sqlOperatorBinding.getOperandCount() == 1
+            && sqlOperatorBinding.getOperandType(0) instanceof AbstractExprRelDataType<?>) {
+          innerType = sqlOperatorBinding.getOperandType(0);
+        }
         // Default empty/unknown element type to VARCHAR — see PR description for why.
         if (innerType == null || isUnknownLikeType(innerType.getSqlTypeName())) {
           innerType = typeFactory.createSqlType(SqlTypeName.VARCHAR);

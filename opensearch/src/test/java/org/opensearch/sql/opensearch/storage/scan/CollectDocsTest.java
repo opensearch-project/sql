@@ -239,6 +239,43 @@ class CollectDocsTest {
         doc("ts", ts, List.of("2026-11-23 10:00:00", "2026-11-24 10:00:00")).get("ts"));
   }
 
+  /**
+   * Only strings in PPL's timestamp form are converted. A multi-valued field inside {@code array()}
+   * arrives as the list's text, which was turned into an invalid date.
+   */
+  @Test
+  void stringNotInTimestampFormIsWrittenUnchanged() {
+    RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
+    String listText = "[2026-11-20 11:00:00, 2026-11-20 12:00:00.123]";
+    assertEquals(
+        List.of("2026-11-20T10:00:00Z", listText),
+        doc("l", TF.createArrayType(ts, -1), List.of("2026-11-20 10:00:00", listText)).get("l"));
+  }
+
+  /**
+   * {@code list()} and {@code values()} return strings; written to a timestamp field of the
+   * destination, their elements are timestamps.
+   */
+  @Test
+  void stringListIntoTimestampFieldIsWrittenAsTimestamps() {
+    RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
+    RelDataType strings = TF.createArrayType(TF.createSqlType(SqlTypeName.VARCHAR), -1);
+    RelDataType dest =
+        TF.builder()
+            .add("l", ts)
+            .add("k", TF.createSqlType(SqlTypeName.VARCHAR))
+            .add("ts", ts)
+            .build();
+    List<RelDataType> types =
+        CollectDocs.withDestinationTypes(
+            List.of("l", "k", "m"), List.of(strings, strings, strings), dest, TF);
+    assertEquals(
+        List.of("2026-11-23T10:00:00Z"),
+        doc("l", types.get(0), List.of("2026-11-23 10:00:00")).get("l"));
+    assertEquals(strings, types.get(1));
+    assertEquals(strings, types.get(2));
+  }
+
   /** Would have caught review bug 3: a timestamp nested in a struct was not converted to ISO. */
   @Test
   void timestampNestedInStructIsWrittenAsIso8601Utc() {

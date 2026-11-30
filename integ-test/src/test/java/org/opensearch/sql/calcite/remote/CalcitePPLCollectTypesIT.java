@@ -242,4 +242,37 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals(
         "2026-11-23T10:00:00Z", source("collect_t_co_dst").getJSONObject("c").getString("ts"));
   }
+
+  /**
+   * Timestamps in lists built by the query are written as ISO into a {@code date} field: {@code
+   * list()} and {@code values()} return their values as strings, so the destination's mapping
+   * decides. A one-element {@code array(ts)} also into a field with no mapping.
+   */
+  @Test
+  public void testDerivedTimestampListsAreIso() throws IOException {
+    put(
+        "/collect_t_dl_src",
+        "{\"mappings\":{\"properties\":{\"ts\":{\"type\":\"date\"},"
+            + "\"tsb\":{\"type\":\"date\"},\"k\":{\"type\":\"keyword\"}}}}");
+    put(
+        "/collect_t_dl_src/_doc/1?refresh=true",
+        "{\"ts\":\"2026-11-23T10:00:00Z\",\"tsb\":\"2026-11-24T11:00:00.5Z\",\"k\":\"x\"}");
+    String[] derived = {
+      "eval l = array(ts) | fields l",
+      "eval l = array(ts, tsb) | fields l",
+      "stats list(ts) as l by k | fields l",
+      "stats values(ts) as l by k | fields l",
+    };
+    for (String q : derived) {
+      String dst = "collect_t_dl_dst";
+      client().performRequest(new Request("DELETE", "/" + dst + "*"));
+      put("/" + dst, "{\"mappings\":{\"properties\":{\"l\":{\"type\":\"date\"}}}}");
+      executeQuery("source=collect_t_dl_src | " + q + " | collect index=" + dst);
+      assertEquals(q, "2026-11-23T10:00:00Z", source(dst).getJSONArray("l").getString(0));
+    }
+    put("/collect_t_dl_dyn", "{}");
+    executeQuery(
+        "source=collect_t_dl_src | eval l = array(ts) | fields l | collect index=collect_t_dl_dyn");
+    assertEquals("2026-11-23T10:00:00Z", source("collect_t_dl_dyn").getJSONArray("l").getString(0));
+  }
 }
