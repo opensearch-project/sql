@@ -180,8 +180,14 @@ public class PushDownContext extends AbstractCollection<PushDownOperation> {
     add(new PushDownOperation(type, digest, action));
   }
 
-  public boolean containsDigest(Object digest) {
-    return this.stream().anyMatch(action -> action.digest().equals(digest));
+  /** Whether a project with these output field names has already been pushed down. */
+  public boolean containsProjectDigest(List<String> fieldNames) {
+    return this.stream()
+        .anyMatch(
+            operation ->
+                operation.type() == PushDownType.PROJECT
+                    && operation.digest() instanceof ProjectDigest digest
+                    && digest.names().equals(fieldNames));
   }
 
   // TODO check on adding
