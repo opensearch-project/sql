@@ -16,6 +16,8 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Active object that carries one query through the lifecycle state machine.
@@ -42,6 +44,10 @@ import java.util.function.Function;
  */
 public final class QueryJob {
 
+  private static final Logger LOG = LogManager.getLogger(QueryJob.class);
+
+  static final double MAX_RUNNING_FRACTION = 0.95D;
+
   private final QueryJobId id;
   private final Principal owner;
   private final QueryRunner runner;
@@ -55,6 +61,7 @@ public final class QueryJob {
   private OptionalLong completedAtMillis = OptionalLong.empty();
   private Optional<QueryFailure> failure = Optional.empty();
   private Optional<QueryResult> result = Optional.empty();
+  private double runningFraction;
 
   /**
    * Creates a job in {@link QueryJobState#PENDING}. Package-private: only {@link QueryJobService}
@@ -107,17 +114,30 @@ public final class QueryJob {
   }
 
   /** Returns an immutable snapshot of the job's current state. */
-  public synchronized QueryJobStatus status() {
-    return new QueryJobStatus(
-        id, state, submittedAtMillis, startedAtMillis, completedAtMillis, failure, result);
+  public QueryJobStatus status() {
+    // Rows first, so progress covers them.
+    Optional<QueryResult.Rows> current = sampleCurrentResult();
+    double sample = sampleRunnerProgress();
+    synchronized (this) {
+      return new QueryJobStatus(
+          id,
+          state,
+          submittedAtMillis,
+          startedAtMillis,
+          completedAtMillis,
+          failure,
+          result,
+          progress(sample),
+          runningOnly(current));
+    }
   }
 
   /**
    * Bounded, non-blocking wait. The returned stage fires exactly once — with the runner's {@link
-   * QueryResult} on success, {@link QueryResult.Running} when the budget expires, or exceptionally
-   * with the unwrapped runner cause on failure or cancellation. The callback fires on the
-   * runner-completing thread (success/failure) or the JDK {@code Delayer} daemon (timeout); callers
-   * needing {@code ThreadContext} preserved must wrap their listener with {@code
+   * QueryResult} on success, {@link QueryResult.Running} when the budget expires first, or
+   * exceptionally with the unwrapped runner cause on failure or cancellation. The callback fires on
+   * the runner-completing thread (success/failure) or the JDK {@code Delayer} daemon (timeout);
+   * callers needing {@code ThreadContext} preserved must wrap their listener with {@code
    * ContextPreservingActionListener} before registering.
    *
    * <p>Non-{@link Exception} throwables re-throw so JVM-level errors (e.g. {@link
@@ -138,13 +158,31 @@ public final class QueryJob {
           out.completeExceptionally(cause);
         });
     long millis = budget == null ? 0L : budget.toMillis();
-    QueryResult.Running running = new QueryResult.Running(id);
     if (millis <= 0L) {
-      out.complete(running);
+      out.complete(running());
     } else {
-      out.completeOnTimeout(running, millis, TimeUnit.MILLISECONDS);
+      // Cancellable, so an early outcome does not keep the job reachable until the timeout.
+      CompletableFuture<Void> timer = new CompletableFuture<>();
+      timer
+          .completeOnTimeout(null, millis, TimeUnit.MILLISECONDS)
+          .thenRun(
+              () -> {
+                if (!out.isDone()) {
+                  out.complete(running());
+                }
+              });
+      out.whenComplete((value, throwable) -> timer.cancel(false));
     }
     return out.minimalCompletionStage();
+  }
+
+  private QueryResult.Running running() {
+    Optional<QueryResult.Rows> current = sampleCurrentResult();
+    double sample = sampleRunnerProgress();
+    synchronized (this) {
+      double fraction = Math.min(MAX_RUNNING_FRACTION, progress(sample).fractionDone());
+      return new QueryResult.Running(id, new QueryProgress(fraction), runningOnly(current));
+    }
   }
 
   /** One-shot hook that fires exactly once when the job reaches any terminal state. */
@@ -160,10 +198,12 @@ public final class QueryJob {
    */
   public void cancel() {
     boolean shouldCancelRunner;
+    double sample = sampleRunnerProgress();
     synchronized (this) {
       if (state.isTerminal()) {
         return;
       }
+      progress(sample);
       state = QueryJobState.CANCELLED;
       completedAtMillis = OptionalLong.of(clock.millis());
       shouldCancelRunner = true;
@@ -172,6 +212,7 @@ public final class QueryJob {
       safeCancelRunner();
     }
     completion.cancel(false);
+    safeCloseRunner();
   }
 
   /**
@@ -231,6 +272,7 @@ public final class QueryJob {
       result = Optional.of(value);
     }
     completion.complete(value);
+    safeCloseRunner();
   }
 
   /**
@@ -242,6 +284,7 @@ public final class QueryJob {
    *     CompletionException} wrapper (already unwrapped in {@link #startRunner()})
    */
   private void onRunnerFailure(Throwable throwable) {
+    // Not sampled: a failing engine has closed its scans, which reads as done.
     synchronized (this) {
       if (state != QueryJobState.RUNNING && state != QueryJobState.PENDING) {
         return;
@@ -251,6 +294,53 @@ public final class QueryJob {
       failure = Optional.of(QueryFailure.of(throwable, failureRenderer));
     }
     completion.completeExceptionally(throwable);
+    safeCloseRunner();
+  }
+
+  /** Never decreases, and stays below 1.0 until SUCCEEDED. Caller holds the monitor. */
+  private QueryProgress progress(double sample) {
+    if (state == QueryJobState.SUCCEEDED) {
+      return QueryProgress.DONE;
+    }
+    if (state == QueryJobState.RUNNING) {
+      runningFraction = Math.max(runningFraction, Math.min(MAX_RUNNING_FRACTION, sample));
+    }
+    return new QueryProgress(runningFraction);
+  }
+
+  private Optional<QueryResult.Rows> runningOnly(Optional<QueryResult.Rows> current) {
+    return state == QueryJobState.RUNNING ? current : Optional.empty();
+  }
+
+  private Optional<QueryResult.Rows> sampleCurrentResult() {
+    synchronized (this) {
+      if (state != QueryJobState.RUNNING) {
+        return Optional.empty();
+      }
+    }
+    try {
+      Optional<QueryResult.Rows> current = runner.currentResult();
+      return current == null ? Optional.empty() : current;
+    } catch (RuntimeException e) {
+      LOG.debug("Failed to read the rows of a running query job", e);
+      return Optional.empty();
+    }
+  }
+
+  /** Called outside the monitor; the runner is foreign code. */
+  private double sampleRunnerProgress() {
+    synchronized (this) {
+      if (state != QueryJobState.RUNNING) {
+        return 0D;
+      }
+    }
+    try {
+      QueryProgress progress = runner.progress();
+      return progress == null ? 0D : progress.fractionDone();
+    } catch (RuntimeException e) {
+      LOG.debug("Failed to read the progress of a running query job", e);
+      return 0D;
+    }
   }
 
   /**
@@ -263,6 +353,14 @@ public final class QueryJob {
       runner.cancel();
     } catch (RuntimeException ignored) {
       // Cancellation is best-effort; a misbehaving runner must not block the state machine.
+    }
+  }
+
+  private void safeCloseRunner() {
+    try {
+      runner.close();
+    } catch (RuntimeException ignored) {
+      // Best-effort.
     }
   }
 

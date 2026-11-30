@@ -72,6 +72,7 @@ import org.opensearch.search.SearchHit;
 import org.opensearch.search.SearchHits;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.sql.calcite.CalcitePlanContext;
+import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
 import org.opensearch.sql.data.model.ExprIntegerValue;
 import org.opensearch.sql.data.model.ExprTupleValue;
@@ -81,6 +82,7 @@ import org.opensearch.sql.opensearch.data.type.OpenSearchAliasType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchDataType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
+import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
 import org.opensearch.sql.opensearch.mapping.IndexMapping;
 import org.opensearch.sql.opensearch.request.OpenSearchQueryRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
@@ -257,11 +259,123 @@ class OpenSearchNodeClientTest {
   void get_index_mappings_with_index_patterns() {
     mockNodeClientIndicesMappings("", null);
     ErrorReport report = assertThrows(ErrorReport.class, () -> client.getIndexMappings("test*"));
-    assertTrue(
-        report.getMessage().contains("test*") && report.getMessage().contains("no such index"),
-        "expected index-not-found error message \""
-            + report.getMessage()
-            + "\" to resemble \"no such index [index]\"");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("test*")),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void get_index_mappings_with_question_wildcard_returns_index_not_found_error() {
+    mockNodeClientIndicesMappings("", null);
+    ErrorReport report = assertThrows(ErrorReport.class, () -> client.getIndexMappings("test-?"));
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("test-?")),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  // emptyMappingException is tested directly to avoid Mockito varargs-matching limitations
+  // that prevent the deep-stub from matching multi-argument prepareGetMappings calls.
+  @Test
+  void empty_mapping_exception_star_wildcard_produces_compatible_mapping_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("ocsf-1.1.0*");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("ocsf-1.1.0*")),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_question_wildcard_produces_compatible_mapping_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("test-?");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_date_math_produces_compatible_mapping_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("<logs-{now/d}>");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_exclusion_produces_compatible_mapping_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("-logs-old");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_all_alias_produces_compatible_mapping_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("_all");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_null_element_is_ignored_when_checking_for_pattern() {
+    ErrorReport report = OpenSearchClient.emptyMappingException((String) null);
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertFalse(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_multi_arg_literals_produces_index_not_found_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("index-a", "index-b");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("index-a")),
+        () -> assertTrue(report.getDetails().contains("index-b")));
+  }
+
+  @Test
+  void empty_mapping_exception_non_pattern_produces_no_index_found_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException("exact-index");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("exact-index")),
+        () -> assertFalse(report.getDetails().contains("compatible mapping")));
+  }
+
+  @Test
+  void empty_mapping_exception_null_array_does_not_throw() {
+    ErrorReport report = OpenSearchClient.emptyMappingException((String[]) null);
+    assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode());
+  }
+
+  @Test
+  void empty_mapping_exception_comma_separated_single_string_produces_no_index_found_message() {
+    // A comma inside a single string element is not a wildcard pattern — report plain not-found
+    ErrorReport report = OpenSearchClient.emptyMappingException("index1,index2");
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertFalse(report.getDetails().contains("compatible mapping")),
+        () -> assertTrue(report.getDetails().contains("index1,index2")));
+  }
+
+  @Test
+  void empty_mapping_exception_empty_array_produces_no_index_expression_message() {
+    ErrorReport report = OpenSearchClient.emptyMappingException(new String[0]);
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("No index expression was provided")));
+  }
+
+  @Test
+  void get_index_mappings_with_non_pattern_single_name_returns_index_not_found_error() {
+    mockNodeClientIndicesMappings("", null);
+    ErrorReport report =
+        assertThrows(ErrorReport.class, () -> client.getIndexMappings("exact-index"));
+    assertAll(
+        () -> assertEquals(ErrorCode.INDEX_NOT_FOUND, report.getCode()),
+        () -> assertTrue(report.getDetails().contains("exact-index")));
   }
 
   @Test
@@ -352,6 +466,40 @@ class OpenSearchNodeClientTest {
     request.setScrollId("scroll123");
     OpenSearchResponse response2 = client.search(request);
     assertTrue(response2.isEmpty());
+  }
+
+  @Test
+  void search_reportsProgressOfTrackedRequest() {
+    SearchResponse searchResponse = mock(SearchResponse.class);
+    when(searchResponse.getHits()).thenReturn(SearchHits.empty());
+    SearchRequest tracked = new SearchRequest("test");
+    when(nodeClient.search(tracked).actionGet()).thenReturn(searchResponse);
+    SourceProgress progress = mock(SourceProgress.class);
+    SourceProgress.Tracked handle = mock(SourceProgress.Tracked.class);
+    when(handle.request()).thenReturn(tracked);
+    when(progress.track(any())).thenReturn(handle);
+
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.of(
+            new OpenSearchRequest.IndexName("test"), new SearchSourceBuilder(), factory, List.of());
+    client.search(request, progress);
+
+    verify(progress).track(any());
+    verify(handle).onResponse(searchResponse);
+  }
+
+  @Test
+  void search_ignoresProgressTrackingFailures() {
+    SearchResponse searchResponse = mock(SearchResponse.class);
+    when(searchResponse.getHits()).thenReturn(SearchHits.empty());
+    when(nodeClient.search(any()).actionGet()).thenReturn(searchResponse);
+    SourceProgress progress = mock(SourceProgress.class);
+    when(progress.track(any())).thenThrow(new IllegalStateException("progress bug"));
+
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.of(
+            new OpenSearchRequest.IndexName("test"), new SearchSourceBuilder(), factory, List.of());
+    assertNotNull(client.search(request, progress));
   }
 
   @Test

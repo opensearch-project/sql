@@ -7,7 +7,9 @@ package org.opensearch.sql.opensearch.setting;
 
 import static org.opensearch.common.settings.Settings.EMPTY;
 import static org.opensearch.common.unit.TimeValue.timeValueDays;
+import static org.opensearch.common.unit.TimeValue.timeValueHours;
 import static org.opensearch.common.unit.TimeValue.timeValueMinutes;
+import static org.opensearch.common.unit.TimeValue.timeValueSeconds;
 import static org.opensearch.sql.common.setting.Settings.Key.ENCYRPTION_MASTER_KEY;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -31,6 +33,8 @@ import org.opensearch.index.IndexSettings;
 import org.opensearch.search.aggregations.MultiBucketConsumerService;
 import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
+import org.opensearch.sql.opensearch.data.value.FlatObjectValues;
 import org.opensearch.sql.utils.DeserializationFilterUtil;
 
 /** Setting implementation on OpenSearch. */
@@ -138,6 +142,14 @@ public class OpenSearchSettings extends Settings {
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
+  public static final Setting<?> PPL_REGEX_MATCH_LIMIT_SETTING =
+      Setting.longSetting(
+          Key.PPL_REGEX_MATCH_LIMIT.getKeyValue(),
+          RegexCommonUtils.DEFAULT_MATCH_LIMIT,
+          1L,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
   public static final Setting<?> PPL_VALUES_MAX_LIMIT_SETTING =
       Setting.intSetting(
           Key.PPL_VALUES_MAX_LIMIT.getKeyValue(),
@@ -207,6 +219,14 @@ public class OpenSearchSettings extends Settings {
           Key.QUERY_SIZE_LIMIT.getKeyValue(),
           IndexSettings.MAX_RESULT_WINDOW_SETTING,
           0,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<Integer> QUERY_ASYNC_MAX_RETAINED_JOBS_SETTING =
+      Setting.intSetting(
+          Key.QUERY_ASYNC_MAX_RETAINED_JOBS.getKeyValue(),
+          1000,
+          1,
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
@@ -363,6 +383,15 @@ public class OpenSearchSettings extends Settings {
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
+  /** How often the cluster manager purges outdated request and result index documents. */
+  public static final Setting<TimeValue> AUTO_INDEX_MANAGEMENT_INTERVAL_SETTING =
+      Setting.timeSetting(
+          Key.AUTO_INDEX_MANAGEMENT_INTERVAL.getKeyValue(),
+          timeValueHours(24),
+          timeValueSeconds(1),
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
   public static final Setting<?> DATASOURCES_LIMIT_SETTING =
       Setting.intSetting(
           Key.DATASOURCES_LIMIT.getKeyValue(),
@@ -388,6 +417,14 @@ public class OpenSearchSettings extends Settings {
       Setting.boolSetting(
           Key.FIELD_TYPE_TOLERANCE.getKeyValue(),
           true,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<Integer> FLAT_OBJECT_MAX_DEPTH_SETTING =
+      Setting.intSetting(
+          Key.FLAT_OBJECT_MAX_DEPTH.getKeyValue(),
+          FlatObjectValues.DEFAULT_MAX_DEPTH,
+          1,
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
@@ -479,6 +516,23 @@ public class OpenSearchSettings extends Settings {
         Key.PPL_REX_MAX_MATCH_LIMIT,
         PPL_REX_MAX_MATCH_LIMIT_SETTING,
         new Updater(Key.PPL_REX_MAX_MATCH_LIMIT));
+    Updater regexMatchLimitUpdater = new Updater(Key.PPL_REGEX_MATCH_LIMIT);
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_REGEX_MATCH_LIMIT,
+        PPL_REGEX_MATCH_LIMIT_SETTING,
+        // Keep the static guard in RegexCommonUtils (in the engine-agnostic core module) in sync
+        // on both registration and dynamic change, since parse/rex matching is evaluated there.
+        newValue -> {
+          regexMatchLimitUpdater.accept(newValue);
+          RegexCommonUtils.setMatchLimit(((Number) newValue).longValue());
+        });
+    // Seed the initial value: the update consumer above only fires on subsequent changes.
+    Object regexMatchLimit = clusterSettings.get(PPL_REGEX_MATCH_LIMIT_SETTING);
+    if (regexMatchLimit != null) {
+      RegexCommonUtils.setMatchLimit(((Number) regexMatchLimit).longValue());
+    }
     register(
         settingBuilder,
         clusterSettings,
@@ -539,6 +593,12 @@ public class OpenSearchSettings extends Settings {
         Key.QUERY_SIZE_LIMIT,
         QUERY_SIZE_LIMIT_SETTING,
         new Updater(Key.QUERY_SIZE_LIMIT));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.QUERY_ASYNC_MAX_RETAINED_JOBS,
+        QUERY_ASYNC_MAX_RETAINED_JOBS_SETTING,
+        new Updater(Key.QUERY_ASYNC_MAX_RETAINED_JOBS));
     register(
         settingBuilder,
         clusterSettings,
@@ -662,6 +722,12 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
+        Key.AUTO_INDEX_MANAGEMENT_INTERVAL,
+        AUTO_INDEX_MANAGEMENT_INTERVAL_SETTING,
+        new Updater(Key.AUTO_INDEX_MANAGEMENT_INTERVAL));
+    register(
+        settingBuilder,
+        clusterSettings,
         Key.DATASOURCES_LIMIT,
         DATASOURCES_LIMIT_SETTING,
         new Updater(Key.DATASOURCES_LIMIT));
@@ -685,6 +751,12 @@ public class OpenSearchSettings extends Settings {
         Key.FIELD_TYPE_TOLERANCE,
         FIELD_TYPE_TOLERANCE_SETTING,
         new Updater(Key.FIELD_TYPE_TOLERANCE));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.FLAT_OBJECT_MAX_DEPTH,
+        FLAT_OBJECT_MAX_DEPTH_SETTING,
+        new Updater(Key.FLAT_OBJECT_MAX_DEPTH));
     register(
         settingBuilder,
         clusterSettings,
@@ -766,11 +838,13 @@ public class OpenSearchSettings extends Settings {
         .add(DEFAULT_PATTERN_BUFFER_LIMIT_SETTING)
         .add(DEFAULT_PATTERN_SHOW_NUMBERED_TOKEN_SETTING)
         .add(PPL_REX_MAX_MATCH_LIMIT_SETTING)
+        .add(PPL_REGEX_MATCH_LIMIT_SETTING)
         .add(PPL_VALUES_MAX_LIMIT_SETTING)
         .add(PPL_SUBSEARCH_MAXOUT_SETTING)
         .add(PPL_JOIN_SUBSEARCH_MAXOUT_SETTING)
         .add(QUERY_MEMORY_LIMIT_SETTING)
         .add(QUERY_SIZE_LIMIT_SETTING)
+        .add(QUERY_ASYNC_MAX_RETAINED_JOBS_SETTING)
         .add(QUERY_PRUNING_ENABLED_SETTING)
         .add(QUERY_BUCKET_SIZE_SETTING)
         .add(METRICS_ROLLING_WINDOW_SETTING)
@@ -786,10 +860,12 @@ public class OpenSearchSettings extends Settings {
         .add(SESSION_INDEX_TTL_SETTING)
         .add(RESULT_INDEX_TTL_SETTING)
         .add(AUTO_INDEX_MANAGEMENT_ENABLED_SETTING)
+        .add(AUTO_INDEX_MANAGEMENT_INTERVAL_SETTING)
         .add(DATASOURCES_LIMIT_SETTING)
         .add(SESSION_INACTIVITY_TIMEOUT_MILLIS_SETTING)
         .add(STREAMING_JOB_HOUSEKEEPER_INTERVAL_SETTING)
         .add(FIELD_TYPE_TOLERANCE_SETTING)
+        .add(FLAT_OBJECT_MAX_DEPTH_SETTING)
         .add(SQL_COMPLEX_WORKER_POOL_ENABLED_SETTING)
         .build();
   }

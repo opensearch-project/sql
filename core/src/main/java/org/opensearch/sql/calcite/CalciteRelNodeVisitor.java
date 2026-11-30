@@ -198,6 +198,7 @@ import org.opensearch.sql.data.type.ExprType;
 import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.exception.SemanticCheckException;
+import org.opensearch.sql.executor.TimeBounds;
 import org.opensearch.sql.expression.HighlightExpression;
 import org.opensearch.sql.expression.function.BuiltinFunctionName;
 import org.opensearch.sql.expression.function.PPLBuiltinOperators;
@@ -280,6 +281,13 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
 
     if (scan instanceof AliasFieldsWrappable) {
       ((AliasFieldsWrappable) scan).wrapProjectForAliasFields(context.relBuilder);
+    }
+
+    // Name the relation as the query did, not by the time bounds encoded into its table name.
+    List<String> parts = node.getTableQualifiedName().getParts();
+    TimeBounds.Decoded decoded = TimeBounds.decode(parts.get(parts.size() - 1));
+    if (decoded.bounds() != null) {
+      context.relBuilder.as(decoded.tableName());
     }
 
     return context.relBuilder.peek();
@@ -569,6 +577,13 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     List<RexNode> expandedFields = new ArrayList<>();
     Set<String> addedFields = new HashSet<>();
 
+    // Resolve expanded field names to ordinals through a single name->index map rather than
+    // RelBuilder.field(String), which does a linear scan (AbstractList.indexOf) of the row type on
+    // every call. With AllFields or a broad wildcard that is one scan per field, i.e. O(fields^2)
+    // on wide schemas. The map is built lazily so queries that never expand a group don't pay for
+    // it. See issue #5913 for the same fix applied to tryToRemoveNestedFields.
+    Map<String, Integer> fieldIndex = null;
+
     for (UnresolvedExpression expr : projectList) {
       switch (expr) {
         case Field field -> {
@@ -582,7 +597,12 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
             if (matchingFields.isEmpty()) {
               continue;
             }
-            matchingFields.forEach(f -> expandedFields.add(context.relBuilder.field(f)));
+            if (fieldIndex == null) {
+              fieldIndex = buildFieldIndex(currentFields);
+            }
+            for (String f : matchingFields) {
+              expandedFields.add(context.relBuilder.field(fieldIndex.get(f)));
+            }
           } else if (addedFields.add(fieldName)) {
             RexNode resolved = rexVisitor.analyze(field, context);
             /*
@@ -597,10 +617,17 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
           }
         }
         case AllFields ignored -> {
-          currentFields.stream()
-              .filter(field -> !isMetadataField(field))
-              .filter(addedFields::add)
-              .forEach(field -> expandedFields.add(context.relBuilder.field(field)));
+          List<String> allFieldNames =
+              currentFields.stream()
+                  .filter(field -> !isMetadataField(field))
+                  .filter(addedFields::add)
+                  .toList();
+          if (!allFieldNames.isEmpty() && fieldIndex == null) {
+            fieldIndex = buildFieldIndex(currentFields);
+          }
+          for (String field : allFieldNames) {
+            expandedFields.add(context.relBuilder.field(fieldIndex.get(field)));
+          }
         }
         case Alias alias -> {
           // SQL aggregate aliases (e.g., COUNT(*) AS cnt): reference the already-computed field
@@ -627,6 +654,21 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     }
 
     return expandedFields;
+  }
+
+  /**
+   * Builds a name->ordinal index over the current row's field names so a group of fields can be
+   * resolved to {@link org.apache.calcite.tools.RelBuilder#field(int)} refs in one pass instead of
+   * one linear {@code field(String)} scan each. First occurrence wins, matching Calcite's {@code
+   * RelBuilder.field(String)}, which resolves a name through {@code List.indexOf} and so returns
+   * the first field with that name.
+   */
+  private static Map<String, Integer> buildFieldIndex(List<String> fieldNames) {
+    Map<String, Integer> index = new HashMap<>(fieldNames.size() * 2);
+    for (int i = 0; i < fieldNames.size(); i++) {
+      index.putIfAbsent(fieldNames.get(i), i);
+    }
+    return index;
   }
 
   private void validateExclusion(List<RexNode> fieldsToExclude, List<String> currentFields) {
@@ -661,52 +703,34 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     return OpenSearchConstants.METADATAFIELD_TYPE_MAP.containsKey(fieldName);
   }
 
-  /** See logic in {@link org.opensearch.sql.analysis.symbol.SymbolTable#lookupAllFields} */
+  /**
+   * See logic in {@link org.opensearch.sql.analysis.symbol.SymbolTable#lookupAllFields}.
+   *
+   * <p>Single pass over field ordinals: index patterns with dynamic sub-fields can yield 100k+
+   * columns, so resolving each field by name ({@code RelBuilder#field(String)} is a linear scan) or
+   * removing from a list per field makes this quadratic.
+   */
   private static void tryToRemoveNestedFields(CalcitePlanContext context) {
-    Set<String> allFields = new HashSet<>(context.relBuilder.peek().getRowType().getFieldNames());
-    List<RexNode> duplicatedNestedFields =
-        allFields.stream()
-            .filter(
-                field -> {
-                  int lastDot = field.lastIndexOf(".");
-                  return -1 != lastDot && allFields.contains(field.substring(0, lastDot));
-                })
-            .map(field -> (RexNode) context.relBuilder.field(field))
-            .toList();
-    if (!duplicatedNestedFields.isEmpty()) {
-      // This is a workaround to avoid the bug in Calcite:
+    List<String> fieldNames = context.relBuilder.peek().getRowType().getFieldNames();
+    Set<String> allFields = new HashSet<>(fieldNames);
+    List<RexNode> keptFields = new ArrayList<>(fieldNames.size());
+    for (int i = 0; i < fieldNames.size(); i++) {
+      String field = fieldNames.get(i);
+      int lastDot = field.lastIndexOf('.');
+      if (lastDot == -1 || !allFields.contains(field.substring(0, lastDot))) {
+        keptFields.add(context.relBuilder.field(i));
+      }
+    }
+    if (keptFields.size() < fieldNames.size()) {
+      // Project with force=true to work around a Calcite bug:
       // In {@link RelBuilder#project_(Iterable, Iterable, Iterable, boolean, Iterable)},
       // the check `RexUtil.isIdentity(nodeList, inputRowType)` will pass when the input
       // and the output nodeList refer to the same fields, even if the field name list
       // is different. As a result, renaming operation will not be applied. This makes
       // the logical plan for the flatten command incorrect, where the operation is
       // equivalent to renaming the flattened sub-fields. E.g. emp.name -> name.
-      forceProjectExcept(context.relBuilder, duplicatedNestedFields);
+      context.relBuilder.project(keptFields, ImmutableList.of(), true);
     }
-  }
-
-  /**
-   * Project except with force.
-   *
-   * <p>This method is copied from {@link RelBuilder#projectExcept(Iterable)} and modified with the
-   * force flag in project set to true. It is subject to future changes in Calcite.
-   *
-   * @param relBuilder RelBuilder
-   * @param expressions Expressions to exclude from the project
-   */
-  private static void forceProjectExcept(RelBuilder relBuilder, Iterable<RexNode> expressions) {
-    List<RexNode> allExpressions = new ArrayList<>(relBuilder.fields());
-    Set<RexNode> excludeExpressions = new HashSet<>();
-    for (RexNode excludeExp : expressions) {
-      if (!excludeExpressions.add(excludeExp)) {
-        throw new IllegalArgumentException(
-            "Input list contains duplicates. Expression " + excludeExp + " exists multiple times.");
-      }
-      if (!allExpressions.remove(excludeExp)) {
-        throw new IllegalArgumentException("Expression " + excludeExp.toString() + " not found.");
-      }
-    }
-    relBuilder.project(allExpressions, ImmutableList.of(), true);
   }
 
   /**
@@ -1016,6 +1040,16 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         context.relBuilder.peek().getRowType().getFieldNames().stream()
             .filter(fieldName -> !isMetadataField(fieldName))
             .toList();
+    for (String fieldName : fieldNames) {
+      RelDataType type = context.relBuilder.field(fieldName).getType();
+      if (OpenSearchTypeFactory.getContainerTypeName(type) != null) {
+        throw fieldTypeError("transpose", fieldName, "scalar fields", type, context)
+            .suggestion(
+                "Use the fields command before transpose to keep only scalar fields, such as the"
+                    + " subfields of an object field.")
+            .build();
+      }
+    }
 
     RelBuilder b = context.relBuilder;
     RexBuilder rx = context.rexBuilder;
@@ -1435,9 +1469,11 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     List<String> originalFields = context.relBuilder.peek().getRowType().getFieldNames();
     List<RexNode> projectList = new ArrayList<>();
 
+    Map<String, Integer> fieldIndex = buildFieldIndex(originalFields);
     for (String fieldName : originalFields) {
       projectList.add(
-          state.replacements.getOrDefault(fieldName, context.relBuilder.field(fieldName)));
+          state.replacements.getOrDefault(
+              fieldName, context.relBuilder.field(fieldIndex.get(fieldName))));
     }
 
     Set<String> addedAsNames = new HashSet<>();
@@ -3876,6 +3912,31 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     return rexNode.getType().getSqlTypeName().getFamily() == SqlTypeFamily.NUMERIC;
   }
 
+  /**
+   * Start the TYPE_ERROR report for a field whose type the command cannot take. The type takes its
+   * response schema name in upper case, so BIGINT for a long field.
+   */
+  private static ErrorReport.Builder fieldTypeError(
+      String command,
+      String fieldName,
+      String requirement,
+      RelDataType type,
+      CalcitePlanContext context) {
+    return ErrorReport.wrap(
+            new SemanticCheckException(
+                StringUtils.format(
+                    "%s requires %s, but [%s] is %s",
+                    command,
+                    requirement,
+                    fieldName,
+                    OpenSearchTypeFactory.getLegacyTypeName(type, context.queryType))))
+        .code(ErrorCode.TYPE_ERROR)
+        .stage(QueryProcessingStage.ANALYZING)
+        .location("while checking the field type for " + command)
+        .context("command", command)
+        .context("field", fieldName);
+  }
+
   /** Check if a field name represents a numeric field in the RelNode */
   private boolean isNumericFieldName(String fieldName, RelNode relNode) {
     try {
@@ -3906,38 +3967,45 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     visitAggregation(aggregation, context, nonNullGroupMask, false, true);
     RelBuilder relBuilder = context.relBuilder;
 
-    // If a second split does not present or limit equals 0, we go no further for limit, nullstr,
-    // otherstr parameters because all truncating & renaming is performed on the column split
-    if (node.getRowSplit() == null
-        || node.getColumnSplit() == null
-        || Objects.equals(config.limit, 0)) {
+    // If a second split does not present, we go no further for limit, nullstr, otherstr
+    // parameters because all truncating & renaming is performed on the column split
+    if (node.getRowSplit() == null || node.getColumnSplit() == null) {
       // The output of chart is expected to be ordered by row split names
+      relBuilder.sort(relBuilder.nullsLast(relBuilder.field(0)));
+      return relBuilder.peek();
+    }
+    // limit=0 keeps every column split value, so only nullstr renaming applies. Non-scalar splits
+    // are kept as they are since they cannot be coerced to a string label.
+    if (Objects.equals(config.limit, 0)) {
+      if (config.useNull && SqlTypeUtil.isAtomic(relBuilder.field(1).getType())) {
+        String columnSplitName = relBuilder.peek().getRowType().getFieldNames().get(1);
+        RexNode colSplit = castColumnSplitToString(context, relBuilder.field(1), columnSplitName);
+        relBuilder.project(
+            relBuilder.field(0),
+            relBuilder.alias(
+                relBuilder.call(
+                    SqlStdOperatorTable.CASE,
+                    relBuilder.isNull(colSplit),
+                    relBuilder.literal(config.nullStr),
+                    colSplit),
+                columnSplitName),
+            relBuilder.field(2));
+      }
       relBuilder.sort(relBuilder.nullsLast(relBuilder.field(0)));
       return relBuilder.peek();
     }
 
     // Convert the column split to string if necessary: column split was supposed to be pivoted to
     // column names. This guarantees that its type compatibility with useother and usenull
-    RexNode colSplit = relBuilder.field(1);
     String columnSplitName = relBuilder.peek().getRowType().getFieldNames().get(1);
-    if (!SqlTypeUtil.isCharacter(colSplit.getType())) {
-      // Object, array and other non-scalar types have no string representation to pivot on
-      if (!SqlTypeUtil.isAtomic(colSplit.getType())) {
-        String containerType = OpenSearchTypeFactory.getContainerTypeName(colSplit.getType());
-        String reason =
-            "object".equals(containerType) ? "it is an object" : "it holds multiple values";
-        throw new IllegalArgumentException(
-            StringUtils.format(
-                "Cannot chart by [%s] because %s.",
-                StringUtils.unquoteIdentifier(columnSplitName), reason));
-      }
-      colSplit =
-          relBuilder.alias(
-              context.rexBuilder.makeCast(
-                  UserDefinedFunctionUtils.NULLABLE_STRING, colSplit, true, true),
-              columnSplitName);
-    }
-    relBuilder.project(relBuilder.field(0), colSplit, relBuilder.field(2));
+    RexNode colSplit = relBuilder.field(1);
+    RexNode castColSplit = castColumnSplitToString(context, colSplit, columnSplitName);
+    // Only alias an actual cast: re-aliasing a plain field ref would turn the identity projection
+    // into a real one and rename the row split
+    relBuilder.project(
+        relBuilder.field(0),
+        castColSplit == colSplit ? colSplit : relBuilder.alias(castColSplit, columnSplitName),
+        relBuilder.field(2));
     RelNode aggregated = relBuilder.peek();
     // 1: column-split, 2: agg
     RelNode ranked = rankByColumnSplit(context, 1, 2, config.top);
@@ -3955,10 +4023,11 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
             SqlStdOperatorTable.LESS_THAN_OR_EQUAL,
             relBuilder.field(PlanUtils.ROW_NUMBER_COLUMN_FOR_CHART),
             relBuilder.literal(config.limit));
-    if (!config.useOther) {
-      relBuilder.filter(lteCondition);
-    }
     RexNode nullCondition = relBuilder.isNull(colSplitPostJoin);
+    if (!config.useOther) {
+      // Null column splits have no rank; keep them so that usenull/nullstr still apply
+      relBuilder.filter(config.useNull ? relBuilder.or(nullCondition, lteCondition) : lteCondition);
+    }
 
     RexNode columnSplitExpr;
     if (config.useNull) {
@@ -4137,6 +4206,31 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     b.sort(b.field(tsFieldName), b.field("__period__"));
 
     return b.peek();
+  }
+
+  /**
+   * Casts the chart column split to string: column split values are pivoted to column names, and
+   * the cast keeps them type compatible with the useother and usenull labels. Returns the input
+   * unchanged if it is already a string. The result is not aliased, so callers can nest it in other
+   * expressions and alias it at the top level.
+   */
+  private RexNode castColumnSplitToString(
+      CalcitePlanContext context, RexNode colSplit, String columnSplitName) {
+    if (SqlTypeUtil.isCharacter(colSplit.getType())) {
+      return colSplit;
+    }
+    // Object, array and other non-scalar types have no string representation to pivot on
+    if (!SqlTypeUtil.isAtomic(colSplit.getType())) {
+      String containerType = OpenSearchTypeFactory.getContainerTypeName(colSplit.getType());
+      String reason =
+          "object".equals(containerType) ? "it is an object" : "it holds multiple values";
+      throw new IllegalArgumentException(
+          StringUtils.format(
+              "Cannot chart by [%s] because %s.",
+              StringUtils.unquoteIdentifier(columnSplitName), reason));
+    }
+    return context.rexBuilder.makeCast(
+        UserDefinedFunctionUtils.NULLABLE_STRING, colSplit, true, true);
   }
 
   /**
@@ -4375,6 +4469,14 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         .forEach(
             trendlineComputation -> {
               RexNode field = rexVisitor.analyze(trendlineComputation.getDataField(), context);
+              if (!isNumericField(field, context)) {
+                String fieldName =
+                    StringUtils.unquoteIdentifier(
+                        trendlineComputation.getDataField().getField().toString());
+                throw fieldTypeError(
+                        "trendline", fieldName, "a numeric field", field.getType(), context)
+                    .build();
+              }
               context.relBuilder.filter(context.relBuilder.isNotNull(field));
 
               WindowFrame windowFrame =
@@ -4495,25 +4597,30 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
 
     // 2. Get the field to expand and an optional alias.
     Field arrayField = expand.getField();
+    String fieldName = StringUtils.unquoteIdentifier(arrayField.getField().toString());
     RexNode resolved = rexVisitor.analyze(arrayField, context);
     if (!(resolved instanceof RexInputRef)) {
       // Anything that is not a column of the input -- a leaf of an object or a flat_object field,
       // an expression -- has no column to correlate the expansion with. Raised the way the
       // mvexpand check below does, rather than as the ClassCastException the cast used to throw.
-      String name = StringUtils.unquoteIdentifier(arrayField.getField().toString());
       throw ErrorReport.wrap(
-              new IllegalArgumentException(StringUtils.format("Cannot expand [%s]", name)))
+              new IllegalArgumentException(StringUtils.format("Cannot expand [%s]", fieldName)))
           .code(ErrorCode.UNSUPPORTED_OPERATION)
           .stage(QueryProcessingStage.ANALYZING)
           .location("while resolving the field for expand")
           .context("command", "expand")
-          .context("field", name)
+          .context("field", fieldName)
           .suggestion(
               "expand takes a field of the index, not a value computed from one. Expand the field"
                   + " itself, or project the value first.")
           .build();
     }
     RexInputRef arrayFieldRex = (RexInputRef) resolved;
+    RelDataType fieldType = arrayFieldRex.getType();
+    // Unlike mvexpand, which passes a scalar through unchanged, expand takes only an array.
+    if (!(SqlTypeUtil.isArray(fieldType) || SqlTypeUtil.isMultiset(fieldType))) {
+      throw fieldTypeError("expand", fieldName, "an array field", fieldType, context).build();
+    }
     String alias = expand.getAlias();
 
     buildExpandRelNode(arrayFieldRex, arrayField.getField().toString(), alias, null, context);
@@ -4928,14 +5035,21 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     Set<String> fieldsToReplace =
         node.getFieldList().stream().map(f -> f.getField().toString()).collect(Collectors.toSet());
 
-    // Validate that all fields to replace exist by calling field() on each
-    // This leverages relBuilder.field()'s built-in validation which throws
-    // IllegalArgumentException if any field doesn't exist
-    for (String fieldToReplace : fieldsToReplace) {
-      context.relBuilder.field(fieldToReplace);
+    // Check each field to replace in query order, so the error names the first bad one.
+    // relBuilder.field() throws IllegalArgumentException for a missing field. The date, time,
+    // timestamp and binary types of an index mapping are VARCHAR underneath, so they pass the
+    // string check and have their string form replaced.
+    for (Field field : node.getFieldList()) {
+      String fieldToReplace = field.getField().toString();
+      RelDataType type = context.relBuilder.field(fieldToReplace).getType();
+      if (!SqlTypeUtil.isCharacter(type)) {
+        throw fieldTypeError("replace", fieldToReplace, "a string field", type, context).build();
+      }
     }
 
     List<RexNode> projectList = new ArrayList<>();
+
+    Map<String, Integer> fieldIndex = buildFieldIndex(fieldNames);
 
     // Project all fields, replacing specified ones in-place
     for (String fieldName : fieldNames) {
@@ -4985,7 +5099,7 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         projectList.add(fieldRef);
       } else {
         // Keep original field unchanged
-        projectList.add(context.relBuilder.field(fieldName));
+        projectList.add(context.relBuilder.field(fieldIndex.get(fieldName)));
       }
     }
 

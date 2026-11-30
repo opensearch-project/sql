@@ -14,6 +14,7 @@ import static org.mockito.Mockito.mock;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,6 +23,7 @@ import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.executor.ExecutionEngine.QueryResponse;
 import org.opensearch.sql.executor.ExecutionEngine.Schema;
 import org.opensearch.sql.executor.pagination.Cursor;
+import org.opensearch.sql.job.QueryProgress;
 import org.opensearch.sql.job.QueryResult;
 import org.opensearch.sql.ppl.domain.PPLQueryRequest;
 
@@ -47,7 +49,9 @@ public class PPLQueryRunnerTest {
             new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
             s -> {},
             Clock.systemUTC(),
-            () -> {});
+            () -> {},
+            () -> QueryProgress.NONE,
+            Optional::empty);
     QueryResult result = runner.run().toCompletableFuture().get();
     assertTrue(result instanceof QueryResult.Rows);
     assertEquals(response.getSchema(), ((QueryResult.Rows) result).schema());
@@ -72,10 +76,78 @@ public class PPLQueryRunnerTest {
             new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
             s -> {},
             Clock.systemUTC(),
-            () -> {});
+            () -> {},
+            () -> QueryProgress.NONE,
+            Optional::empty);
     ExecutionException e =
         assertThrows(ExecutionException.class, () -> runner.run().toCompletableFuture().get());
     assertEquals("boom", e.getCause().getMessage());
+  }
+
+  @Test
+  public void progress_defaultsToNone() {
+    PPLQueryRunner runner =
+        new PPLQueryRunner(
+            mock(PPLService.class),
+            new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
+            s -> {},
+            Clock.systemUTC(),
+            () -> {},
+            () -> QueryProgress.NONE,
+            Optional::empty);
+    assertEquals(QueryProgress.NONE, runner.progress());
+  }
+
+  @Test
+  public void progress_readsSupplier() {
+    QueryProgress progress = new QueryProgress(0.3D);
+    PPLQueryRunner runner =
+        new PPLQueryRunner(
+            mock(PPLService.class),
+            new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
+            s -> {},
+            Clock.systemUTC(),
+            () -> {},
+            () -> progress,
+            Optional::empty);
+    assertEquals(progress, runner.progress());
+  }
+
+  @Test
+  public void currentResult_readsSupplier() {
+    Optional<QueryResult.Rows> rows =
+        Optional.of(new QueryResult.Rows(new Schema(List.of()), List.of(), null, null, 0));
+    PPLQueryRunner runner =
+        new PPLQueryRunner(
+            mock(PPLService.class),
+            new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
+            s -> {},
+            Clock.systemUTC(),
+            () -> {},
+            () -> QueryProgress.NONE,
+            () -> rows);
+    assertEquals(rows, runner.currentResult());
+  }
+
+  @Test
+  public void close_dropsEverythingThatReachesTheEngine() {
+    Optional<QueryResult.Rows> rows =
+        Optional.of(new QueryResult.Rows(new Schema(List.of()), List.of(), null, null, 0));
+    AtomicInteger cancels = new AtomicInteger();
+    PPLQueryRunner runner =
+        new PPLQueryRunner(
+            mock(PPLService.class),
+            new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
+            s -> {},
+            Clock.systemUTC(),
+            cancels::incrementAndGet,
+            () -> new QueryProgress(0.5D),
+            () -> rows);
+    runner.close();
+    runner.cancel();
+    assertEquals(QueryProgress.NONE, runner.progress());
+    assertEquals(Optional.empty(), runner.currentResult());
+    assertEquals(0, cancels.get());
   }
 
   @Test
@@ -86,7 +158,9 @@ public class PPLQueryRunnerTest {
             new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
             s -> {},
             Clock.systemUTC(),
-            () -> {});
+            () -> {},
+            () -> QueryProgress.NONE,
+            Optional::empty);
     runner.run();
     assertThrows(IllegalStateException.class, runner::run);
   }
@@ -100,7 +174,9 @@ public class PPLQueryRunnerTest {
             new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
             s -> {},
             Clock.systemUTC(),
-            stops::incrementAndGet);
+            stops::incrementAndGet,
+            () -> QueryProgress.NONE,
+            Optional::empty);
     var future = runner.run().toCompletableFuture();
 
     runner.cancel();
@@ -128,7 +204,9 @@ public class PPLQueryRunnerTest {
             new PPLQueryRequest("source=logs", null, "/_plugins/_ppl", "jdbc"),
             s -> {},
             Clock.systemUTC(),
-            stops::incrementAndGet);
+            stops::incrementAndGet,
+            () -> QueryProgress.NONE,
+            Optional::empty);
     QueryResult result = runner.run().toCompletableFuture().join();
 
     runner.cancel();

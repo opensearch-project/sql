@@ -10,6 +10,8 @@ import java.util.Map;
 import lombok.Data;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.Warning;
+import org.opensearch.sql.job.QueryProgress;
 
 /** AsyncQueryExecutionResponse to store the response form spark job execution. */
 @Data
@@ -35,6 +37,13 @@ public class AsyncQueryExecutionResponse {
    * site; the formatter keeps the existing {@code "error"}-as-string branch for Spark.
    */
   private final Map<String, Object> errorDetails;
+
+  /** {@code null} on the Spark path. */
+  private final QueryProgress progress;
+
+  private final List<Warning> warnings;
+
+  private final boolean queryJob;
 
   /** Spark-shaped constructor; keeps callers that never populate structured error details. */
   public AsyncQueryExecutionResponse(
@@ -65,5 +74,30 @@ public class AsyncQueryExecutionResponse {
     this.sessionId = sessionId;
     this.explain = explain;
     this.errorDetails = errorDetails;
+    this.progress = null;
+    this.warnings = List.of();
+    this.queryJob = false;
+  }
+
+  public AsyncQueryExecutionResponse(
+      String status,
+      ExecutionEngine.Schema schema,
+      List<ExprValue> results,
+      String error,
+      String sessionId,
+      ExecutionEngine.ExplainResponse explain,
+      Map<String, Object> errorDetails,
+      QueryProgress progress,
+      List<Warning> warnings) {
+    this.status = status;
+    this.schema = schema;
+    this.results = results;
+    this.error = error;
+    this.sessionId = sessionId;
+    this.explain = explain;
+    this.errorDetails = errorDetails;
+    this.progress = progress;
+    this.warnings = warnings;
+    this.queryJob = true;
   }
 }

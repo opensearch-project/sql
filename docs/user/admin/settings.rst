@@ -214,26 +214,24 @@ Version
 Description
 -----------
 
-Prunes a wildcard index expression down to the concrete indices that can hold data in the query's time range, so fewer indices and shards are touched. The primary use currently is to avoid exhausting the open point-in-time (PIT) context limit when a query would otherwise open a reader context over many indices. Enabled by default.
+Prunes a wildcard index expression or an explicitly named data stream down to the concrete indices that can hold data in the query's time range, so fewer indices and shards are touched. A wildcard can match regular indices, data streams, or both. Pruning selects from the regular indices and the backing indices of each matched data stream. For an explicitly named data stream, it selects from that stream's backing indices. The primary use currently is to avoid exhausting the open point-in-time (PIT) context limit when a query would otherwise open a reader context over many indices. Enabled by default.
 
 Pruning needs a time range to prune on. It takes one from either of two places:
 
-1. A range on ``@timestamp`` in the query itself. Nothing to configure -- any query that filters on it is pruned.
+1. A range on ``@timestamp``, ``timestamp``, or ``time`` in the query itself. Nothing to configure -- any query that filters on one of them is pruned.
 2. The ``start_time`` and ``end_time`` request parameters described below, for a query whose range is not on ``@timestamp``, or whose client would rather state the window than have it inferred.
 
 Anything else is left untouched, and any failure while probing the cluster falls back to querying the full expression. Weigh these limitations before turning it off:
 
 1. An index whose shards are all unavailable is pruned rather than reported, because ``_field_caps`` does not surface per-index failures. Such a query returns fewer rows instead of an error.
 2. Pruning fixes the list of index names, so an index created or deleted between pruning and PIT creation, by a rollover or retention policy for instance, is missed or fails the query. The interval between the two is short, so this is unlikely in practice.
-3. An expression that matches an alias or a data stream is never pruned, because a filtered alias contributes a filter and routing that are resolved from the expression itself and so would be silently dropped.
+3. An expression that matches an alias is never pruned, because a filtered alias contributes a filter and routing that are resolved from the expression itself and so would be silently dropped.
 4. Pruning probes the cluster with the ``indices:admin/resolve/index`` and ``indices:data/read/field_caps*`` actions, both granted by the ``ppl_full_access`` role of the security plugin since 3.9. A principal lacking either permission falls back to querying the full expression silently, so pruning simply never takes effect.
-
-Pruning is also skipped when it would not reduce the read, that is when no index is excluded. The query then uses the original wildcard expression and reads exactly the same indices.
 
 Request-level time bounds
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``start_time`` and ``end_time`` declare the window a request is asking about. Both are required, and both are inclusive. ``time_field`` names the field they constrain and defaults to ``@timestamp``; a caller querying an index pattern whose time field is named something else has to give it, or nothing is pruned.
+``start_time`` and ``end_time`` declare the window a request is asking about. Both are required, and both are inclusive. ``time_field`` names the field they constrain and defaults to ``@timestamp``; a caller querying an index pattern whose time field is named something else has to give it for request-level pruning to use that field.
 
 Both accept these literals, whatever format the field itself is mapped with:
 
@@ -696,6 +694,47 @@ SQL query::
     }
 
 
+plugins.query.executionengine.spark.auto_index_management.interval
+==================================================================
+
+Version
+-------
+3.10
+
+Description
+-----------
+This setting controls how often the cluster manager deletes outdated request and result index documents when
+plugins.query.executionengine.spark.auto_index_management.enabled is true. The first run starts one interval after the
+node becomes cluster manager or a retention setting changes.
+
+* Default Value: 24 hours
+* Minimum Value: 1 second
+
+To run it every 12 hours for example, use this command:
+
+SQL query::
+
+    sh$ curl -sS -H 'Content-Type: application/json' -X PUT localhost:9200/_cluster/settings \
+    ... -d '{"transient":{"plugins.query.executionengine.spark.auto_index_management.interval":"12h"}}'
+    {
+        "acknowledged": true,
+        "persistent": {},
+        "transient": {
+            "plugins": {
+                "query": {
+                    "executionengine": {
+                        "spark": {
+                            "auto_index_management": {
+                                "interval": "12h"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
 plugins.query.executionengine.spark.session.index.ttl
 =====================================================
 
@@ -1076,6 +1115,30 @@ scalar data types, allowing basic queries (e.g., SELECT * FROM tbl WHERE conditi
 fields in expressions or functions will result in exceptions. If this setting is disabled or absent, only the
 first element of an array is returned, preserving the default behavior.
 
+plugins.query.flat_object.max_depth
+===================================
+
+Version
+-------
+3.10
+
+Description
+-----------
+
+A ``flat_object`` field is read as a struct keyed by the dotted path of each leaf. This setting is how many levels of objects are descended to reach a leaf. Past it, the object that would have been descended into is kept as one leaf under the path reached so far, holding its own JSON; nothing is dropped.
+
+1. The default value is 20, the default of the index setting ``index.mapping.depth.limit``, so a flat_object is read as deeply as a mapped object is allowed.
+2. This setting is node scope.
+3. This setting can be updated dynamically.
+
+Raise it if a flat_object holds leaves deeper than the default. Here is an example::
+
+	>> curl -H 'Content-Type: application/json' -X PUT localhost:9200/_plugins/_query/settings -d '{
+	  "transient" : {
+	    "plugins.query.flat_object.max_depth" : 30
+	  }
+	}'
+
 plugins.calcite.enabled
 =======================
 
@@ -1159,3 +1222,29 @@ Join types ``inner``, ``left``, ``outer`` (alias of ``left``), ``semi`` and ``an
 1. The default value is false since 3.3.0.
 2. This setting is node scope.
 3. This setting can be updated dynamically.
+
+plugins.ppl.regex.match.limit
+=============================
+
+Version
+-------
+3.10
+
+Description
+-----------
+
+The PPL ``parse`` and ``rex`` commands evaluate a user-supplied regular expression against each row with ``java.util.regex``. Some pattern and input combinations cause catastrophic backtracking, where a single match does an enormous amount of work and ties up a worker thread, since neither the resource circuit breaker nor the query timeout can stop a match in progress. This setting bounds that work: it caps the total number of characters a single match may read and aborts the match with a client-side error once the cap is exceeded.
+
+1. The default value is 100000, matching the ``match_limit`` default used by Splunk ``rex`` and PCRE2.
+2. The cap is an absolute count for the whole match, not scaled by input length, so it cannot be evaded by shrinking the input.
+3. This setting is node scope.
+4. This setting can be updated dynamically.
+5. Non-positive values are ignored so the guard cannot be disabled by misconfiguration.
+
+Legitimate matches read each character a small constant number of times and are unaffected. Raise it only if a legitimately heavy pattern needs more headroom. Here is an example::
+
+	>> curl -H 'Content-Type: application/json' -X PUT localhost:9200/_plugins/_query/settings -d '{
+	  "transient" : {
+	    "plugins.ppl.regex.match.limit" : 200000
+	  }
+	}'

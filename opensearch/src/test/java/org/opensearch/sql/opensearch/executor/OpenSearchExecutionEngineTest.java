@@ -9,9 +9,11 @@ import static com.google.common.collect.ImmutableMap.of;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -22,6 +24,8 @@ import static org.opensearch.sql.executor.ExecutionEngine.QueryResponse;
 
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,6 +34,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
+import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
@@ -47,6 +55,7 @@ import org.opensearch.sql.executor.ExecutionEngine.ExplainResponse;
 import org.opensearch.sql.executor.pagination.PlanSerializer;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
 import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
+import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.protector.OpenSearchExecutionProtector;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
@@ -55,6 +64,7 @@ import org.opensearch.sql.planner.SerializablePlan;
 import org.opensearch.sql.planner.physical.PhysicalPlan;
 import org.opensearch.sql.storage.TableScanOperator;
 import org.opensearch.sql.storage.split.Split;
+import org.opensearch.tasks.CancellableTask;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
@@ -288,6 +298,86 @@ class OpenSearchExecutionEngineTest {
             "exception while executing query", new RuntimeException("all shards failed"));
 
     assertFalse(OpenSearchExecutionEngine.isPitContextLimitReached(chain));
+  }
+
+  @Test
+  void build_result_set_falls_back_to_name_lookup_for_non_avatica_result_sets()
+      throws SQLException {
+    // Non-Avatica ResultSets have no accessor list; the engine must still materialize correctly
+    // using the name-based read path. The Avatica fast path (which avoids the quadratic scan
+    // described in issue #5939) is exercised by Calcite-backed integration tests.
+    int columnCount = 2000;
+    int rowCount = 5;
+
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+    when(metaData.getColumnCount()).thenReturn(columnCount);
+    for (int i = 1; i <= columnCount; i++) {
+      when(metaData.getColumnName(i)).thenReturn("c" + i);
+    }
+
+    ResultSet resultSet = mock(ResultSet.class);
+    when(resultSet.getMetaData()).thenReturn(metaData);
+    AtomicReference<Integer> consumed = new AtomicReference<>(0);
+    when(resultSet.next())
+        .thenAnswer(
+            invocation -> {
+              int c = consumed.get();
+              if (c >= rowCount) return false;
+              consumed.set(c + 1);
+              return true;
+            });
+    when(resultSet.getObject(anyString())).thenReturn("v");
+
+    RelDataTypeFactory typeFactory = new JavaTypeFactoryImpl();
+    RelDataTypeFactory.Builder rowBuilder = typeFactory.builder();
+    for (int i = 1; i <= columnCount; i++) {
+      rowBuilder.add("c" + i, typeFactory.createSqlType(SqlTypeName.VARCHAR));
+    }
+    RelDataType rowType = rowBuilder.build();
+
+    OpenSearchExecutionEngine engine =
+        new OpenSearchExecutionEngine(client, protector, new PlanSerializer(null));
+    QueryResponse response = engine.buildResultSet(resultSet, rowType, null);
+
+    assertEquals(rowCount, response.getResults().size());
+    assertEquals(columnCount, response.getSchema().getColumns().size());
+  }
+
+  @Test
+  void build_result_set_discards_partial_rows_when_the_result_set_fails() throws SQLException {
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+    when(metaData.getColumnCount()).thenReturn(1);
+    when(metaData.getColumnName(1)).thenReturn("c");
+    ResultSet resultSet = mock(ResultSet.class);
+    when(resultSet.getMetaData()).thenReturn(metaData);
+    AtomicReference<Integer> consumed = new AtomicReference<>(0);
+    when(resultSet.next())
+        .thenAnswer(
+            invocation -> {
+              if (consumed.get() == 3) {
+                throw new SQLException("scan failed");
+              }
+              consumed.set(consumed.get() + 1);
+              return true;
+            });
+    when(resultSet.getObject(anyString())).thenReturn("v");
+    RelDataTypeFactory typeFactory = new JavaTypeFactoryImpl();
+    RelDataType rowType =
+        typeFactory.builder().add("c", typeFactory.createSqlType(SqlTypeName.VARCHAR)).build();
+
+    CancellableTask task = mock(CancellableTask.class);
+    QueryProgressTracker tracker = QueryProgressTracker.attach(task);
+    OpenSearchQueryManager.setCancellableTask(task);
+    try {
+      OpenSearchExecutionEngine engine =
+          new OpenSearchExecutionEngine(client, protector, new PlanSerializer(null));
+      assertThrows(SQLException.class, () -> engine.buildResultSet(resultSet, rowType, null));
+    } finally {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+
+    assertEquals(3, consumed.get());
+    assertTrue(tracker.partialRows().snapshot().isEmpty());
   }
 
   @Test

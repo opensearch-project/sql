@@ -46,12 +46,14 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.env.Environment;
 import org.opensearch.env.NodeEnvironment;
+import org.opensearch.identity.PluginSubject;
 import org.opensearch.indices.SystemIndexDescriptor;
 import org.opensearch.jobscheduler.spi.JobSchedulerExtension;
 import org.opensearch.jobscheduler.spi.ScheduledJobParser;
 import org.opensearch.jobscheduler.spi.ScheduledJobRunner;
 import org.opensearch.plugins.ActionPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
+import org.opensearch.plugins.IdentityAwarePlugin;
 import org.opensearch.plugins.Plugin;
 import org.opensearch.plugins.ScriptPlugin;
 import org.opensearch.plugins.SystemIndexPlugin;
@@ -104,7 +106,9 @@ import org.opensearch.sql.legacy.metrics.Metrics;
 import org.opensearch.sql.legacy.plugin.RestSqlAction;
 import org.opensearch.sql.legacy.plugin.RestSqlStatsAction;
 import org.opensearch.sql.opensearch.client.OpenSearchNodeClient;
+import org.opensearch.sql.opensearch.client.PluginClient;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
+import org.opensearch.sql.opensearch.data.value.FlatObjectValues;
 import org.opensearch.sql.opensearch.setting.OpenSearchSettings;
 import org.opensearch.sql.opensearch.storage.OpenSearchDataSourceFactory;
 import org.opensearch.sql.opensearch.storage.rest.CoreEndpointsProvider;
@@ -121,6 +125,7 @@ import org.opensearch.sql.plugin.rest.RestPPLStatsAction;
 import org.opensearch.sql.plugin.rest.RestQuerySettingsAction;
 import org.opensearch.sql.plugin.rest.RestUnifiedQueryAction;
 import org.opensearch.sql.plugin.transport.PPLQueryAction;
+import org.opensearch.sql.plugin.transport.QueryInsightsMarker;
 import org.opensearch.sql.plugin.transport.TransportPPLQueryAction;
 import org.opensearch.sql.plugin.transport.TransportPPLQueryResponse;
 import org.opensearch.sql.prometheus.storage.PrometheusStorageFactory;
@@ -157,7 +162,8 @@ public class SQLPlugin extends Plugin
         ScriptPlugin,
         SystemIndexPlugin,
         JobSchedulerExtension,
-        ExtensiblePlugin {
+        ExtensiblePlugin,
+        IdentityAwarePlugin {
 
   private static final Logger LOGGER = LogManager.getLogger(SQLPlugin.class);
 
@@ -201,6 +207,7 @@ public class SQLPlugin extends Plugin
   private org.opensearch.sql.common.setting.Settings pluginSettings;
 
   private NodeClient client;
+  private PluginClient pluginClient;
 
   /**
    * Filled by {@link org.opensearch.sql.plugin.transport.TransportPPLQueryAction}, the first holder
@@ -365,6 +372,16 @@ public class SQLPlugin extends Plugin
     };
   }
 
+  /**
+   * Register the Query Insights parent-marker header so OpenSearch copies it from a SQL/PPL query's
+   * thread context into the child DSL search tasks it spawns (including on remote data nodes). This
+   * lets Query Insights classify each child's source and associate it with the originating query.
+   */
+  @Override
+  public Collection<String> getTaskHeaders() {
+    return List.of(QueryInsightsMarker.PARENT_HEADER);
+  }
+
   /** Register action and handler so that transportClient can find proxy for action. */
   @Override
   public List<ActionHandler<? extends ActionRequest, ? extends ActionResponse>> getActions() {
@@ -436,10 +453,21 @@ public class SQLPlugin extends Plugin
     this.clusterService = clusterService;
     this.pluginSettings = new OpenSearchSettings(clusterService.getClusterSettings());
     this.client = (NodeClient) client;
+    this.pluginClient = new PluginClient(client);
+
+    // Read on every node, including by pushed-down scripts on data nodes, so it is kept as a static
+    // in step with the cluster setting -- as SearchService does for max_clause_count.
+    FlatObjectValues.setMaxDepth(
+        OpenSearchSettings.FLAT_OBJECT_MAX_DEPTH_SETTING.get(clusterService.getSettings()));
+    clusterService
+        .getClusterSettings()
+        .addSettingsUpdateConsumer(
+            OpenSearchSettings.FLAT_OBJECT_MAX_DEPTH_SETTING, FlatObjectValues::setMaxDepth);
 
     publishRestCommandRegistries();
 
     this.dataSourceService = createDataSourceService();
+    // Runs before assignSubject, which PluginClient would reject; the default is never stored.
     dataSourceService.createDataSource(defaultOpenSearchDataSourceMetadata());
     LocalClusterState.state().setClusterService(clusterService);
     LocalClusterState.state().setPluginSettings((OpenSearchSettings) pluginSettings);
@@ -449,6 +477,7 @@ public class SQLPlugin extends Plugin
     modules.add(
         b -> {
           b.bind(NodeClient.class).toInstance((NodeClient) client);
+          b.bind(PluginClient.class).toInstance(pluginClient);
           b.bind(org.opensearch.sql.common.setting.Settings.class).toInstance(pluginSettings);
           b.bind(DataSourceService.class).toInstance(dataSourceService);
           b.bind(ClusterService.class).toInstance(clusterService);
@@ -461,12 +490,13 @@ public class SQLPlugin extends Plugin
         new ClusterManagerEventListener(
             clusterService,
             threadPool,
-            client,
+            pluginClient,
             Clock.systemUTC(),
             OpenSearchSettings.SESSION_INDEX_TTL_SETTING,
             OpenSearchSettings.RESULT_INDEX_TTL_SETTING,
             OpenSearchSettings.STREAMING_JOB_HOUSEKEEPER_INTERVAL_SETTING,
             OpenSearchSettings.AUTO_INDEX_MANAGEMENT_ENABLED_SETTING,
+            OpenSearchSettings.AUTO_INDEX_MANAGEMENT_INTERVAL_SETTING,
             environment.settings(),
             dataSourceService,
             injector.getInstance(FlintIndexMetadataServiceImpl.class),
@@ -578,7 +608,7 @@ public class SQLPlugin extends Plugin
     }
     DataSourceMetadataStorage dataSourceMetadataStorage =
         new OpenSearchDataSourceMetadataStorage(
-            client,
+            pluginClient,
             clusterService,
             new EncryptorImpl(masterKey),
             (OpenSearchSettings) pluginSettings);
@@ -595,6 +625,16 @@ public class SQLPlugin extends Plugin
             .build(),
         dataSourceMetadataStorage,
         dataSourceUserAuthorizationHelper);
+  }
+
+  /**
+   * Gives the plugin client the subject core assigns, with or without the security plugin.
+   *
+   * @param pluginSubject the subject the plugin's own index access runs as
+   */
+  @Override
+  public void assignSubject(PluginSubject pluginSubject) {
+    this.pluginClient.setSubject(pluginSubject);
   }
 
   @Override

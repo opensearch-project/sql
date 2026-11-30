@@ -5,15 +5,79 @@
 
 package org.opensearch.sql.ppl.calcite;
 
+import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.Assert.assertThrows;
+
+import java.util.List;
+import org.apache.calcite.DataContext;
+import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.linq4j.Linq4j;
+import org.apache.calcite.plan.RelTraitDef;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.schema.ScannableTable;
+import org.apache.calcite.schema.SchemaPlus;
+import org.apache.calcite.schema.impl.AbstractTable;
+import org.apache.calcite.sql.parser.SqlParser;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.test.CalciteAssert;
+import org.apache.calcite.tools.Frameworks;
+import org.apache.calcite.tools.Programs;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.Test;
 import org.opensearch.sql.common.antlr.SyntaxCheckException;
+import org.opensearch.sql.common.error.ErrorReport;
 
 public class CalcitePPLReplaceTest extends CalcitePPLAbstractTest {
 
+  private static final int WIDE_SUBFIELDS = 100_000;
+
   public CalcitePPLReplaceTest() {
     super(CalciteAssert.SchemaSpec.SCOTT_WITH_TEMPORAL);
+  }
+
+  @Override
+  protected Frameworks.ConfigBuilder config(CalciteAssert.SchemaSpec... schemaSpecs) {
+    final SchemaPlus rootSchema = Frameworks.createRootSchema(true);
+    final SchemaPlus schema = CalciteAssert.addSchema(rootSchema, schemaSpecs);
+    schema.add("WIDE", new CalcitePPLWideNestedSchemaTest.WideNestedTable(WIDE_SUBFIELDS));
+    schema.add("REPEATED", new RepeatedNamesTable());
+    return Frameworks.newConfigBuilder()
+        .parserConfig(SqlParser.Config.DEFAULT)
+        .defaultSchema(schema)
+        .traitDefs((List<RelTraitDef>) null)
+        .programs(Programs.heuristicJoinOrder(Programs.RULE_SET, true, 2));
+  }
+
+  /**
+   * Resolving every column through {@code RelBuilder.field(String)}, which searches the field names
+   * linearly on each call, made replace O(columns^2); this query took about 40s. The timeout
+   * catches a regression.
+   */
+  @Test(timeout = 10_000)
+  public void testReplaceOnWideSchemaIsLinear() {
+    RelNode root = getRelNode("source=WIDE | replace \"a\" WITH \"b\" IN NAME");
+    String expectedLogical =
+        "LogicalProject(ID=[$0], ATTRS=[$1], LONE.X=[$3], NAME=[REPLACE($"
+            + (WIDE_SUBFIELDS + 5)
+            + ", 'a', 'b')])\n"
+            + "  LogicalTableScan(table=[[scott, WIDE]])\n";
+    verifyLogical(root, expectedLogical);
+  }
+
+  /**
+   * Columns left unchanged resolve the way {@code RelBuilder.field(String)} does: names match
+   * case-sensitively, and a repeated name resolves to its first column.
+   */
+  @Test
+  public void testReplaceResolvesColumnsLikeFieldByName() {
+    RelNode root = getRelNode("source=REPEATED | replace \"x\" WITH \"y\" IN B");
+    String expectedLogical =
+        "LogicalProject(A=[$0], a=[$1], B=[REPLACE($2, 'x', 'y')], A0=[$0])\n"
+            + "  LogicalTableScan(table=[[scott, REPEATED]])\n";
+    verifyLogical(root, expectedLogical);
   }
 
   @Test
@@ -72,21 +136,21 @@ public class CalcitePPLReplaceTest extends CalcitePPLAbstractTest {
   @Test
   public void testMultipleFieldsReplace() {
     String ppl =
-        "source=EMP | replace \"CLERK\" WITH \"EMPLOYEE\" IN JOB | replace \"20\" WITH \"RESEARCH\""
-            + " IN DEPTNO";
+        "source=EMP | replace \"CLERK\" WITH \"EMPLOYEE\" IN JOB | replace \"SMITH\" WITH \"SMYTH\""
+            + " IN ENAME";
     RelNode root = getRelNode(ppl);
 
     String expectedLogical =
-        "LogicalProject(EMPNO=[$0], ENAME=[$1], JOB=[REPLACE($2, 'CLERK':VARCHAR,"
-            + " 'EMPLOYEE':VARCHAR)], MGR=[$3], HIREDATE=[$4], SAL=[$5], COMM=[$6],"
-            + " DEPTNO=[REPLACE($7, '20':VARCHAR, 'RESEARCH':VARCHAR)])\n"
+        "LogicalProject(EMPNO=[$0], ENAME=[REPLACE($1, 'SMITH':VARCHAR, 'SMYTH':VARCHAR)],"
+            + " JOB=[REPLACE($2, 'CLERK':VARCHAR, 'EMPLOYEE':VARCHAR)], MGR=[$3], HIREDATE=[$4],"
+            + " SAL=[$5], COMM=[$6], DEPTNO=[$7])\n"
             + "  LogicalTableScan(table=[[scott, EMP]])\n";
 
     verifyLogical(root, expectedLogical);
 
     String expectedSparkSql =
-        "SELECT `EMPNO`, `ENAME`, REPLACE(`JOB`, 'CLERK', 'EMPLOYEE') `JOB`, `MGR`, `HIREDATE`,"
-            + " `SAL`, `COMM`, REPLACE(`DEPTNO`, '20', 'RESEARCH') `DEPTNO`\n"
+        "SELECT `EMPNO`, REPLACE(`ENAME`, 'SMITH', 'SMYTH') `ENAME`, REPLACE(`JOB`, 'CLERK',"
+            + " 'EMPLOYEE') `JOB`, `MGR`, `HIREDATE`, `SAL`, `COMM`, `DEPTNO`\n"
             + "FROM `scott`.`EMP`";
 
     verifyPPLToSparkSQL(root, expectedSparkSql);
@@ -94,24 +158,32 @@ public class CalcitePPLReplaceTest extends CalcitePPLAbstractTest {
 
   @Test
   public void testReplaceSameValueInMultipleFields() {
-    // In EMP table, both JOB and MGR fields contain numeric values
-    String ppl = "source=EMP | replace \"7839\" WITH \"CEO\" IN MGR, EMPNO";
+    // "ER" occurs in both fields, in JOB=MANAGER and in ENAME=TURNER and MILLER
+    String ppl = "source=EMP | replace \"ER\" WITH \"OR\" IN JOB, ENAME";
     RelNode root = getRelNode(ppl);
 
     String expectedLogical =
-        "LogicalProject(EMPNO=[REPLACE($0, '7839':VARCHAR, 'CEO':VARCHAR)], ENAME=[$1], JOB=[$2],"
-            + " MGR=[REPLACE($3, '7839':VARCHAR, 'CEO':VARCHAR)], HIREDATE=[$4], SAL=[$5],"
+        "LogicalProject(EMPNO=[$0], ENAME=[REPLACE($1, 'ER':VARCHAR, 'OR':VARCHAR)],"
+            + " JOB=[REPLACE($2, 'ER':VARCHAR, 'OR':VARCHAR)], MGR=[$3], HIREDATE=[$4], SAL=[$5],"
             + " COMM=[$6], DEPTNO=[$7])\n"
             + "  LogicalTableScan(table=[[scott, EMP]])\n";
 
     verifyLogical(root, expectedLogical);
 
     String expectedSparkSql =
-        "SELECT REPLACE(`EMPNO`, '7839', 'CEO') `EMPNO`, `ENAME`, `JOB`,"
-            + " REPLACE(`MGR`, '7839', 'CEO') `MGR`, `HIREDATE`, `SAL`, `COMM`, `DEPTNO`\n"
+        "SELECT `EMPNO`, REPLACE(`ENAME`, 'ER', 'OR') `ENAME`, REPLACE(`JOB`, 'ER', 'OR') `JOB`,"
+            + " `MGR`, `HIREDATE`, `SAL`, `COMM`, `DEPTNO`\n"
             + "FROM `scott`.`EMP`";
 
     verifyPPLToSparkSQL(root, expectedSparkSql);
+  }
+
+  @Test
+  public void testReplaceNamesFirstNonStringField() {
+    // JOB is a string, DEPTNO and MGR are numeric, so the error names DEPTNO
+    String ppl = "source=EMP | replace \"CLERK\" WITH \"EMPLOYEE\" IN JOB, DEPTNO, MGR";
+    ErrorReport e = assertThrows(ErrorReport.class, () -> getRelNode(ppl));
+    assertThat(e.getMessage(), is("replace requires a string field, but [DEPTNO] is TINYINT"));
   }
 
   @Test
@@ -289,23 +361,22 @@ public class CalcitePPLReplaceTest extends CalcitePPLAbstractTest {
 
   @Test
   public void testReplaceWithMultiplePairsSequentialApplication() {
-    // Test that replacements are applied sequentially
-    // This test demonstrates the order matters: if we have "20" WITH "30", "30" WITH "40"
-    // then "20" will become "30" first, then that "30" becomes "40", resulting in "40"
-    String ppl = "source=EMP | replace \"20\" WITH \"30\", \"30\" WITH \"40\" IN DEPTNO";
+    // Pairs apply in order, so CLERK becomes MANAGER and then that MANAGER becomes BOSS
+    String ppl =
+        "source=EMP | replace \"CLERK\" WITH \"MANAGER\", \"MANAGER\" WITH \"BOSS\" IN JOB";
     RelNode root = getRelNode(ppl);
 
     String expectedLogical =
-        "LogicalProject(EMPNO=[$0], ENAME=[$1], JOB=[$2], MGR=[$3], HIREDATE=[$4], SAL=[$5],"
-            + " COMM=[$6], DEPTNO=[REPLACE(REPLACE($7, '20':VARCHAR, '30':VARCHAR),"
-            + " '30':VARCHAR, '40':VARCHAR)])\n"
+        "LogicalProject(EMPNO=[$0], ENAME=[$1], JOB=[REPLACE(REPLACE($2, 'CLERK':VARCHAR,"
+            + " 'MANAGER':VARCHAR), 'MANAGER':VARCHAR, 'BOSS':VARCHAR)], MGR=[$3], HIREDATE=[$4],"
+            + " SAL=[$5], COMM=[$6], DEPTNO=[$7])\n"
             + "  LogicalTableScan(table=[[scott, EMP]])\n";
 
     verifyLogical(root, expectedLogical);
 
     String expectedSparkSql =
-        "SELECT `EMPNO`, `ENAME`, `JOB`, `MGR`, `HIREDATE`, `SAL`, `COMM`,"
-            + " REPLACE(REPLACE(`DEPTNO`, '20', '30'), '30', '40') `DEPTNO`\n"
+        "SELECT `EMPNO`, `ENAME`, REPLACE(REPLACE(`JOB`, 'CLERK', 'MANAGER'), 'MANAGER', 'BOSS')"
+            + " `JOB`, `MGR`, `HIREDATE`, `SAL`, `COMM`, `DEPTNO`\n"
             + "FROM `scott`.`EMP`";
 
     verifyPPLToSparkSQL(root, expectedSparkSql);
@@ -396,5 +467,24 @@ public class CalcitePPLReplaceTest extends CalcitePPLAbstractTest {
             + "  LogicalTableScan(table=[[scott, EMP]])\n";
 
     verifyLogical(root, expectedLogical);
+  }
+
+  /** Columns A, a, B, A: a repeated name and a name that differs only in case. */
+  private static class RepeatedNamesTable extends AbstractTable implements ScannableTable {
+    @Override
+    public RelDataType getRowType(RelDataTypeFactory factory) {
+      return factory
+          .builder()
+          .add("A", SqlTypeName.VARCHAR)
+          .add("a", SqlTypeName.VARCHAR)
+          .add("B", SqlTypeName.VARCHAR)
+          .add("A", SqlTypeName.VARCHAR)
+          .build();
+    }
+
+    @Override
+    public Enumerable<@Nullable Object[]> scan(DataContext root) {
+      return Linq4j.emptyEnumerable();
+    }
   }
 }
