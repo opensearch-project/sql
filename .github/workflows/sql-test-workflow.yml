@@ -71,6 +71,7 @@ jobs:
         su `id -un 1000` -c './gradlew :opensearch-sql-plugin:jacocoTestCoverageVerification  || echo "* Jacoco failed for plugin" >> report.log'
         # Misc tests
         su `id -un 1000` -c './gradlew :integ-test:integTest                   || echo "* Integration test failed" >> report.log'
+        su `id -un 1000` -c './gradlew :integ-test:asyncIntegTest :integ-test:asyncMultiNodeIT || echo "* Async integration test failed" >> report.log'
         su `id -un 1000` -c './gradlew :doctest:doctest                        || echo "* Doctest failed" >> report.log'
         su `id -un 1000` -c './scripts/bwctest.sh                              || echo "* Backward compatibility test failed" >> report.log'
 

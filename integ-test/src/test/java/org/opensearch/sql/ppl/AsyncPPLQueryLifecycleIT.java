@@ -20,6 +20,7 @@ import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.indexSearchCount;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.localNodeId;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.pollUntilTerminal;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.postPpl;
+import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.submitForId;
 import static org.opensearch.sql.util.MatcherUtils.rows;
 import static org.opensearch.sql.util.MatcherUtils.schema;
 import static org.opensearch.sql.util.MatcherUtils.verifyDataRows;
@@ -243,12 +244,13 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
             org.opensearch.sql.legacy.TestUtils.getResponseBody(inlineEx.getResponse(), true));
     assertSameSyncShape(syncError, inlineError);
 
-    // (3) GET after wait=0. The runner fails AFTER the submit response, so the error is
-    // captured by SyncErrorReportRenderer at QueryJob.onRunnerFailure time, stored on
-    // QueryFailure.details, and re-rendered by the async formatter on GET.
+    // (3) GET after wait=0, retried until the submit returns a job. The runner then fails after the
+    // submit response, so the error is captured by SyncErrorReportRenderer at
+    // QueryJob.onRunnerFailure time, stored on QueryFailure.details, and re-rendered by the async
+    // formatter on GET.
     JSONObject submitBody =
         new JSONObject().put("query", query).put("wait_for_completion_timeout", "0");
-    String queryId = new JSONObject(postPpl(client(), submitBody)).getString("id");
+    String queryId = submitForId(client(), submitBody);
     JSONObject terminal = pollUntilTerminal(client(), queryId, 30_000);
     Assert.assertEquals("FAILED", terminal.getString("status"));
     Object errorField = terminal.get("error");
@@ -321,7 +323,7 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
     try {
       JSONObject body =
           new JSONObject().put("query", query).put("wait_for_completion_timeout", "0");
-      String queryId = new JSONObject(postPpl(client(), body)).getString("id");
+      String queryId = submitForId(client(), body);
       JSONObject terminal = pollUntilTerminal(client(), queryId, 30_000);
       // Core assertion: a timed-out job reaches a terminal state (not stuck in RUNNING) and the
       // GET body carries a structured error — the same shape sync returns on timeout.
@@ -360,7 +362,7 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
     body.put("query", "source=" + TEST_INDEX_ACCOUNT + " | stats count() as c");
     body.put("wait_for_completion_timeout", "0");
 
-    String queryId = new JSONObject(postPpl(client(), body)).getString("id");
+    String queryId = submitForId(client(), body);
     JSONObject fetched = pollUntilTerminal(client(), queryId, 30_000);
 
     Assert.assertEquals("SUCCEEDED", fetched.getString("status"));
@@ -375,7 +377,7 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
     body.put("query", "explain source=" + TEST_INDEX_ACCOUNT + " | stats count() as c");
     body.put("wait_for_completion_timeout", "0");
 
-    String queryId = new JSONObject(postPpl(client(), body)).getString("id");
+    String queryId = submitForId(client(), body);
 
     // Explain terminal response has no `status` field. Poll until the body is JSON-parseable with
     // the calcite/root plan-tree marker.
@@ -455,7 +457,7 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
     body.put("wait_for_completion_timeout", "0");
     body.put("keep_alive", "1s");
 
-    String queryId = new JSONObject(postPpl(client(), body)).getString("id");
+    String queryId = submitForId(client(), body);
     JSONObject terminal = pollUntilTerminal(client(), queryId, 5_000);
     Assert.assertEquals("SUCCEEDED", terminal.getString("status"));
 
@@ -477,11 +479,8 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
   @Test
   public void async_deleteCompletedJobReturnsStatusAndRemovesIt() throws Exception {
     String queryId =
-        new JSONObject(
-                postPpl(
-                    client(),
-                    withAsyncWait("source=" + TEST_INDEX_ACCOUNT + " | stats count() as c")))
-            .getString("id");
+        submitForId(
+            client(), withAsyncWait("source=" + TEST_INDEX_ACCOUNT + " | stats count() as c"));
     Assert.assertEquals(
         "SUCCEEDED", pollUntilTerminal(client(), queryId, 30_000).getString("status"));
 
@@ -548,7 +547,7 @@ public class AsyncPPLQueryLifecycleIT extends PPLIntegTestCase {
         JSONObject body = new JSONObject();
         body.put("query", STREAMSTATS_QUERY);
         body.put("wait_for_completion_timeout", "0");
-        String queryId = new JSONObject(postPpl(owner, body)).getString("id");
+        String queryId = submitForId(owner, body);
         List<String> runningPits = awaitRunning(owner, ownerNodeId, searchesBefore);
         Assert.assertEquals(
             "RUNNING", new JSONObject(getAsyncQuery(owner, queryId)).getString("status"));
