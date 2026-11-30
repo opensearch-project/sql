@@ -174,9 +174,12 @@ final class CollectBulkWriter {
         response = client.bulk(pending);
       } catch (RuntimeException e) {
         // A whole-request rejection (indexing pressure, full write queue) happens before any item
-        // runs, so resending the same request cannot duplicate rows. It shares the batch's budget.
+        // runs, so resending its requests cannot duplicate rows. It shares the batch's budget.
         if (isRejection(e) && backoff.hasNext()) {
           sleeper.accept(backoff.next());
+          BulkRequest again = new BulkRequest();
+          pending.requests().forEach(r -> again.add(resendable((IndexRequest) r)));
+          pending = again;
           continue;
         }
         throw e;
@@ -190,7 +193,7 @@ final class CollectBulkWriter {
           okInBatch++;
         } else if (item.getFailure().getStatus() == RestStatus.TOO_MANY_REQUESTS
             && backoff.hasNext()) {
-          retry.add((IndexRequest) pending.requests().get(item.getItemId()));
+          retry.add(resendable((IndexRequest) pending.requests().get(item.getItemId())));
           retried++;
         } else {
           failed++;
@@ -216,6 +219,20 @@ final class CollectBulkWriter {
       sleeper.accept(backoff.next());
       pending = retry;
     }
+  }
+
+  /**
+   * A fresh copy of a sent request. Core's bulk action stamps an auto-generated id and timestamp on
+   * each id-less request it receives, and refuses a request that already carries them, so a
+   * rejected request cannot be sent again as is. Without {@code id=} the copy gets a new auto id
+   * (the rejected item was not written); with it, the copy keeps the computed id.
+   */
+  private IndexRequest resendable(IndexRequest sent) {
+    IndexRequest copy = new IndexRequest(index).source(sent.source(), sent.getContentType());
+    if (!idPositions.isEmpty()) {
+      copy.id(sent.id()).opType(DocWriteRequest.OpType.INDEX);
+    }
+    return copy;
   }
 
   private static boolean isRejection(RuntimeException e) {
