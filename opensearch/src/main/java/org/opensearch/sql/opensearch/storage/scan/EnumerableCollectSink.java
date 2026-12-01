@@ -16,6 +16,7 @@ import org.apache.calcite.adapter.enumerable.JavaRowFormat;
 import org.apache.calcite.adapter.enumerable.PhysType;
 import org.apache.calcite.adapter.enumerable.PhysTypeImpl;
 import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.linq4j.Enumerator;
 import org.apache.calcite.linq4j.Linq4j;
 import org.apache.calcite.linq4j.tree.BlockBuilder;
 import org.apache.calcite.linq4j.tree.Expression;
@@ -30,6 +31,8 @@ import org.apache.calcite.rel.SingleRel;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.opensearch.ExceptionsHelper;
+import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.sql.calcite.plan.rel.LogicalCollectSink;
 import org.opensearch.sql.opensearch.storage.OpenSearchIndex;
 
@@ -154,12 +157,32 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
                 scalarRow)
             .withMemberTypes(memberTypes)
             .withFlattenedColumns(flattenedColumns);
+    CollectBulkWriter.Result result;
     try (var rows = input.enumerator()) {
+      result = writeRows(rows, writer);
+    }
+    return Linq4j.singletonEnumerable(new Object[] {result.rowsWritten(), result.rowsFailed()});
+  }
+
+  /**
+   * Writes every row. A cancelled query stops reading its input with a {@link
+   * TaskCancelledException}; it is raised again with the count of rows already written, as any
+   * other failure part-way through a write reports it. Rows not yet sent are not written.
+   */
+  static CollectBulkWriter.Result writeRows(Enumerator<?> rows, CollectBulkWriter writer) {
+    try {
       while (rows.moveNext()) {
         writer.add(rows.current());
       }
+    } catch (RuntimeException e) {
+      if (ExceptionsHelper.unwrap(e, TaskCancelledException.class) != null) {
+        throw new TaskCancelledException(
+            "The task is cancelled. collect stopped after rows_written="
+                + writer.rowsWritten()
+                + "; those rows stay in the destination.");
+      }
+      throw e;
     }
-    CollectBulkWriter.Result result = writer.finish();
-    return Linq4j.singletonEnumerable(new Object[] {result.rowsWritten(), result.rowsFailed()});
+    return writer.finish();
   }
 }

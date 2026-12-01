@@ -372,6 +372,48 @@ class CollectBulkWriterTest {
     return c;
   }
 
+  /** A cancelled query fails with the cancellation, and says how many rows were written. */
+  @Test
+  void cancelReportsRowsWritten() {
+    CollectBulkWriter w = writer(client(i -> null), List.of(), 1000);
+    java.util.Iterator<Object[]> rows =
+        java.util.stream.IntStream.range(0, 2500)
+            .mapToObj(i -> new Object[] {"h" + i, (long) i})
+            .iterator();
+    org.apache.calcite.linq4j.Enumerator<Object[]> cancelled =
+        new org.apache.calcite.linq4j.Enumerator<>() {
+          Object[] current;
+
+          @Override
+          public Object[] current() {
+            return current;
+          }
+
+          @Override
+          public boolean moveNext() {
+            if (!rows.hasNext()) {
+              throw new RuntimeException(
+                  new org.opensearch.core.tasks.TaskCancelledException("The task is cancelled."));
+            }
+            current = rows.next();
+            return true;
+          }
+
+          @Override
+          public void reset() {}
+
+          @Override
+          public void close() {}
+        };
+    org.opensearch.core.tasks.TaskCancelledException e =
+        assertThrows(
+            org.opensearch.core.tasks.TaskCancelledException.class,
+            () -> EnumerableCollectSink.writeRows(cancelled, w));
+    assertTrue(e.getMessage().contains("rows_written=2000"), e.getMessage());
+    assertEquals(RestStatus.INTERNAL_SERVER_ERROR, e.status());
+    assertEquals(2, seen.size());
+  }
+
   /** Without id=, a 429 item is resent as a fresh request, which core accepts. */
   @Test
   void rejectedAutoIdItemIsResentAsCoreAccepts() {

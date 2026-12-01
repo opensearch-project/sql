@@ -154,6 +154,11 @@ final class CollectBulkWriter {
     }
   }
 
+  /** Rows written so far, by the batches already sent. */
+  long rowsWritten() {
+    return written;
+  }
+
   Result finish() {
     if (bulk.numberOfActions() > 0) {
       flush();
