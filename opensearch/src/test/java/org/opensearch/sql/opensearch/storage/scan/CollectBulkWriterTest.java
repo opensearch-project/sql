@@ -115,6 +115,26 @@ class CollectBulkWriterTest {
     assertEquals(List.of(), slept);
   }
 
+  /**
+   * Large rows are sent in batches capped by size as well as by count, so a 1,000-row batch of big
+   * rows cannot exceed the coordinating node's indexing-pressure limit on its own.
+   */
+  @Test
+  void largeRowsAreBatchedBySize() {
+    CollectBulkWriter w = writer(client(i -> null), List.of(), 1000);
+    String big = "x".repeat(1024 * 1024);
+    for (int i = 0; i < 12; i++) {
+      w.add(new Object[] {big, (long) i});
+    }
+    assertEquals(new CollectBulkWriter.Result(12, 0), w.finish());
+    assertTrue(seen.size() >= 3, "batches: " + seen.size());
+    for (BulkRequest req : seen) {
+      assertTrue(
+          req.estimatedSizeInBytes() <= CollectBulkWriter.MAX_BATCH_BYTES + 2 * big.length(),
+          "batch bytes: " + req.estimatedSizeInBytes());
+    }
+  }
+
   private CollectBulkWriter writer(OpenSearchClient c, List<String> idFields, int batch) {
     return new CollectBulkWriter(
         c, "dest", List.of("host", "n"), List.of(VARCHAR, BIGINT), idFields, batch);

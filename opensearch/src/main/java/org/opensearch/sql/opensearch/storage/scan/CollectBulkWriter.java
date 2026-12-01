@@ -43,6 +43,13 @@ final class CollectBulkWriter {
    */
   static final long MAX_BACKOFF_MILLIS = 5000;
 
+  /**
+   * A batch is sent once it reaches this estimated size, even below its row count, as core's {@code
+   * BulkProcessor} does by default. Without it, 1,000 large rows could exceed the coordinating
+   * node's indexing-pressure limit (10% of heap) and be rejected on every retry.
+   */
+  static final long MAX_BATCH_BYTES = 5L * 1024 * 1024;
+
   private final OpenSearchClient client;
   private final String index;
   private final List<String> names;
@@ -153,7 +160,7 @@ final class CollectBulkWriter {
       req.id(CollectDocs.documentId(idValues)).opType(DocWriteRequest.OpType.INDEX);
     }
     bulk.add(req);
-    if (bulk.numberOfActions() >= batchSize) {
+    if (bulk.numberOfActions() >= batchSize || bulk.estimatedSizeInBytes() >= MAX_BATCH_BYTES) {
       flush();
     }
   }
