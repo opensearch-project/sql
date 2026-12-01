@@ -327,6 +327,31 @@ class OpenSearchExecutionEngineTest {
     }
   }
 
+  /**
+   * A shard failure keeps its root cause in the message ("all shards failed" alone says nothing).
+   */
+  @Test
+  void execution_failure_keeps_the_shard_failure_root_cause() {
+    String why =
+        "[wildcard] queries cannot be executed when 'search.allow_expensive_queries' is set to"
+            + " false.";
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException(why))
+            });
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    assertTrue(e.getMessage().contains(why), e.getMessage());
+    assertTrue(e.getMessage().startsWith("all shards failed"), e.getMessage());
+    assertEquals(shards.status(), org.opensearch.ExceptionsHelper.status(e));
+    assertSame(shards, e.getCause());
+  }
+
   @Test
   void execution_failure_wraps_other_sql_exceptions() {
     SQLException sql = new SQLException("exception while executing query");

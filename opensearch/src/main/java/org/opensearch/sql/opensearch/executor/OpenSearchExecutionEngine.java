@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.apache.calcite.avatica.util.Cursor;
 import org.apache.calcite.avatica.util.StructImpl;
 import org.apache.calcite.plan.RelOptUtil;
@@ -43,6 +44,8 @@ import org.apache.logging.log4j.Logger;
 import org.locationtech.jts.geom.Point;
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.action.search.SearchPhaseExecutionException;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.sql.ast.statement.ExplainMode;
 import org.opensearch.sql.calcite.CalcitePlanContext;
@@ -377,10 +380,31 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
     Throwable cause =
         ExceptionsHelper.unwrap(
             e, OpenSearchException.class, OpenSearchRejectedExecutionException.class);
+    if (cause instanceof SearchPhaseExecutionException shards) {
+      return withShardRootCauses(shards);
+    }
     if (cause instanceof RuntimeException runtime) {
       return runtime;
     }
     return new RuntimeException(e);
+  }
+
+  /**
+   * A failed search's own message is only "all shards failed"; the reason is in its shard failures.
+   * Core's REST layer lists them as {@code root_cause}; here they join the message.
+   */
+  private static RuntimeException withShardRootCauses(SearchPhaseExecutionException shards) {
+    String causes =
+        Arrays.stream(shards.guessRootCauses())
+            .map(Throwable::getMessage)
+            .filter(m -> m != null && !m.equals(shards.getMessage()))
+            .distinct()
+            .collect(Collectors.joining("; "));
+    if (causes.isEmpty()) {
+      return shards;
+    }
+    return new OpenSearchStatusException(
+        shards.getMessage() + ": " + causes, shards.status(), shards);
   }
 
   /**
