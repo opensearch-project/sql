@@ -19,7 +19,7 @@ public class OpenSearchIndexRules {
   private static final RelOptRule GRAPH_LOOKUP_RULE =
       EnumerableGraphLookupRule.DEFAULT_CONFIG.toRule();
   // collect: lower the LogicalCollectSink write sink to the OpenSearch bulk writer.
-  private static final RelOptRule COLLECT_RULE = EnumerableCollectSinkRule.DEFAULT_CONFIG.toRule();
+  public static final RelOptRule COLLECT_RULE = EnumerableCollectSinkRule.DEFAULT_CONFIG.toRule();
   // Rule that always pushes down relevance functions regardless of pushdown settings
   private static final RelevanceFunctionPushdownRule RELEVANCE_FUNCTION_RULE =
       RelevanceFunctionPushdownRule.Config.DEFAULT.toRule();

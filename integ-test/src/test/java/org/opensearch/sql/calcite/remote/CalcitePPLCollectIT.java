@@ -510,7 +510,13 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   /** An input the planner proves empty (head 0, where 1=0) writes nothing, like where n > 1000. */
   @Test
   public void testCollectOverEmptyInputWritesNothing() throws IOException {
-    seed("collect_src_empty");
+    createIndex(
+        "collect_src_empty",
+        "{\"mappings\":{\"properties\":{\"id\":{\"type\":\"integer\"},"
+            + "\"name\":{\"type\":\"keyword\"},"
+            + "\"arr\":{\"type\":\"nested\",\"properties\":{\"v\":{\"type\":\"integer\"}}}}}}");
+    indexDoc("collect_src_empty", 1, "{\"id\":1,\"name\":\"a\",\"arr\":[{\"v\":1},{\"v\":2}]}");
+    indexDoc("collect_src_empty", 2, "{\"id\":2,\"name\":\"b\",\"arr\":[{\"v\":3}]}");
     createIndex("collect_dest_empty", MAPPING);
     String[] chains = {
       "",
@@ -522,12 +528,16 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
       "stats count() by name",
       "fields id",
       "rename id as k",
-      "eval x = 1 | sort - x | head 2 | fields x"
+      "eval x = 1 | sort - x | head 2 | fields x",
+      // expand and mvexpand plan a Correlate that Calcite does not fold over an empty input
+      "expand arr",
+      "mvexpand arr",
+      "expand arr as e | eval x = 1"
     };
     for (String stage : new String[] {"head 0", "where 1=0", "where id > 1000"}) {
       for (String chain : chains) {
         String q =
-            "source=collect_src_empty | fields id, name | "
+            "source=collect_src_empty | fields id, name, arr | "
                 + stage
                 + (chain.isEmpty() ? "" : " | " + chain)
                 + " | collect index=collect_dest_empty";

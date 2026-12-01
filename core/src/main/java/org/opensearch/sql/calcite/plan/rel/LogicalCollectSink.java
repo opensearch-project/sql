@@ -14,6 +14,7 @@ import java.util.Set;
 import lombok.Getter;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
@@ -77,6 +78,16 @@ public class LogicalCollectSink extends SingleRel {
     this.fieldNames = List.copyOf(fieldNames);
     this.memberTypes = Map.copyOf(memberTypes);
     this.flattenedColumns = Set.copyOf(flattenedColumns);
+  }
+
+  /** Registers the destination's sink rules: the input may have no scan left to register them. */
+  @Override
+  public void register(RelOptPlanner planner) {
+    super.register(planner);
+    CollectTarget target = table.unwrap(CollectTarget.class);
+    if (target != null) {
+      target.collectSinkRules().forEach(planner::addRule);
+    }
   }
 
   public static LogicalCollectSink create(RelNode input, RelOptTable table, List<String> idFields) {

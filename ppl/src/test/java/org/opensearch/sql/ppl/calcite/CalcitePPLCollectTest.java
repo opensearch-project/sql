@@ -12,6 +12,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 
 import java.util.List;
+import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelTraitDef;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.type.RelDataType;
@@ -74,6 +75,11 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
       if (resolvesToHidden) {
         throw new SemanticCheckException("collect cannot write to system or hidden index [.h]");
       }
+    }
+
+    @Override
+    public List<RelOptRule> collectSinkRules() {
+      return List.of();
     }
   }
 
