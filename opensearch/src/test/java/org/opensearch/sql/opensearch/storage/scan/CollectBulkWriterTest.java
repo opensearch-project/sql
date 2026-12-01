@@ -80,8 +80,39 @@ class CollectBulkWriterTest {
     return client;
   }
 
+  /** A failed item; a 429 is a rejected execution, as core reports a full write queue. */
   private static BulkItemResponse.Failure failure(RestStatus status, String reason) {
-    return new BulkItemResponse.Failure("dest", "x", new RuntimeException(reason), status);
+    RuntimeException cause =
+        status == RestStatus.TOO_MANY_REQUESTS
+            ? new OpenSearchRejectedExecutionException(reason)
+            : new RuntimeException(reason);
+    return new BulkItemResponse.Failure("dest", "x", cause, status);
+  }
+
+  /**
+   * A flood-stage block set while the query runs fails each item with 429. It is not a rejection:
+   * the write fails at once instead of waiting out the budget.
+   */
+  @Test
+  void itemFloodStageBlockIsNotRetried() {
+    List<Long> slept = new ArrayList<>();
+    CollectBulkWriter w =
+        writer(
+                client(
+                    i ->
+                        new BulkItemResponse.Failure(
+                            "dest",
+                            "x",
+                            new ClusterBlockException(
+                                Set.of(IndexMetadata.INDEX_READ_ONLY_ALLOW_DELETE_BLOCK)),
+                            RestStatus.TOO_MANY_REQUESTS)),
+                List.of(),
+                100)
+            .withSleeper(slept::add);
+    w.add(new Object[] {"a", 1L});
+    OpenSearchStatusException e = assertThrows(OpenSearchStatusException.class, w::finish);
+    assertEquals(RestStatus.TOO_MANY_REQUESTS, e.status());
+    assertEquals(List.of(), slept);
   }
 
   private CollectBulkWriter writer(OpenSearchClient c, List<String> idFields, int batch) {
@@ -383,7 +414,7 @@ class CollectBulkWriterTest {
                             new BulkItemResponse.Failure(
                                 "dest",
                                 req.requests().get(i).id(),
-                                new RuntimeException("busy"),
+                                new OpenSearchRejectedExecutionException("busy"),
                                 RestStatus.TOO_MANY_REQUESTS))
                         : new BulkItemResponse(
                             i,
@@ -489,7 +520,7 @@ class CollectBulkWriterTest {
                           new BulkItemResponse.Failure(
                               "dest",
                               "auto1",
-                              new RuntimeException("busy"),
+                              new OpenSearchRejectedExecutionException("busy"),
                               RestStatus.TOO_MANY_REQUESTS))
                       : new BulkItemResponse(
                           0,

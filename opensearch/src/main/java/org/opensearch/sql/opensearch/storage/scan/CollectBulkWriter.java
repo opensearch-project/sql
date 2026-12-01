@@ -209,6 +209,7 @@ final class CollectBulkWriter {
           // A resent id-less row (op type CREATE) that exists: an earlier send wrote it.
           okInBatch++;
         } else if (item.getFailure().getStatus() == RestStatus.TOO_MANY_REQUESTS
+            && isRejectionCause(item.getFailure().getCause())
             && backoff.hasNext()) {
           retry.add(resendable(sent, item.getId()));
           retried++;
@@ -276,6 +277,22 @@ final class CollectBulkWriter {
         && ((OpenSearchStatusException) e).status() == RestStatus.TOO_MANY_REQUESTS
         && e.getMessage() != null
         && e.getMessage().contains("rejected_execution_exception");
+  }
+
+  /**
+   * Whether a 429 item failed because it was rejected (full write queue, shard indexing pressure),
+   * not because of a {@code read_only_allow_delete} block. Over the REST client the cause is a
+   * parsed exception naming its type in the message.
+   */
+  private static boolean isRejectionCause(Exception cause) {
+    if (cause == null) {
+      return false;
+    }
+    if (ExceptionsHelper.unwrap(cause, OpenSearchRejectedExecutionException.class) != null) {
+      return true;
+    }
+    String message = cause.getMessage();
+    return message != null && message.contains("rejected_execution_exception");
   }
 
   /**
