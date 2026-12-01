@@ -372,6 +372,27 @@ class OpenSearchExecutionEngineTest {
         org.opensearch.ExceptionsHelper.status(e));
   }
 
+  /** A failed search rebuilt with its root causes keeps the metadata on it (collect's count). */
+  @Test
+  void execution_failure_keeps_the_search_failure_metadata() {
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException("boom on page 3"))
+            });
+    shards.addMetadata("opensearch.collect_rows_written", "2000");
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    assertTrue(e.getMessage().contains("boom on page 3"), e.getMessage());
+    assertEquals(
+        java.util.List.of("2000"),
+        ((org.opensearch.OpenSearchException) e).getMetadata("opensearch.collect_rows_written"));
+  }
+
   @Test
   void execution_failure_wraps_other_sql_exceptions() {
     SQLException sql = new SQLException("exception while executing query");

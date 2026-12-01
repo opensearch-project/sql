@@ -33,7 +33,6 @@ import org.apache.calcite.rel.type.RelDataTypeField;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchException;
-import org.opensearch.OpenSearchStatusException;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.sql.calcite.plan.rel.LogicalCollectSink;
@@ -185,22 +184,44 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
       if (message != null && message.contains("rows_written=")) {
         throw e;
       }
-      String suffix =
-          " collect stopped after rows_written="
-              + writer.rowsWritten()
-              + "; those rows stay in the destination.";
-      if (ExceptionsHelper.unwrap(e, TaskCancelledException.class) != null) {
-        throw new TaskCancelledException("The task is cancelled." + suffix);
+      long written = writer.rowsWritten();
+      boolean cancelled = ExceptionsHelper.unwrap(e, TaskCancelledException.class) != null;
+      if (written == 0) {
+        // Nothing was written: the failure as it is.
+        throw cancelled ? new TaskCancelledException("The task is cancelled.") : e;
+      }
+      String suffix = rowsWrittenSuffix(String.valueOf(written));
+      if (cancelled) {
+        throw new TaskCancelledException("The task is cancelled" + suffix);
+      }
+      // An OpenSearch exception (a whole-request failure, or a failed search of the source inside
+      // a wrapper) keeps its type, status and message: the count rides on it as metadata, and the
+      // error response adds it to the reason (OpenSearchErrorMessage).
+      Throwable os = ExceptionsHelper.unwrap(e, OpenSearchException.class);
+      if (os != null) {
+        ((OpenSearchException) os).addMetadata(ROWS_WRITTEN_METADATA, String.valueOf(written));
       }
       if (e instanceof NonFallbackCalciteException) {
-        // A resource-monitor trip: same type, so it keeps its status.
+        // A resource-monitor trip or a failed fetch: same type, so it keeps its status.
         throw new NonFallbackCalciteException(message + suffix, e);
       }
-      if (e instanceof OpenSearchException || e instanceof OpenSearchRejectedExecutionException) {
-        // A whole-request failure: the same status (and message), with the count added.
-        throw new OpenSearchStatusException(message + suffix, ExceptionsHelper.status(e), e);
+      if (e instanceof OpenSearchRejectedExecutionException) {
+        throw new OpenSearchRejectedExecutionException(message + suffix);
       }
       throw e;
     }
+  }
+
+  /**
+   * Metadata key carrying the rows a failed {@code collect} had already written, on an OpenSearch
+   * exception whose message cannot be changed without changing its type.
+   */
+  public static final String ROWS_WRITTEN_METADATA = "opensearch.collect_rows_written";
+
+  /** The text added to a failure's message once rows were written. */
+  public static String rowsWrittenSuffix(String written) {
+    return "; collect stopped after rows_written="
+        + written
+        + "; those rows stay in the destination.";
   }
 }

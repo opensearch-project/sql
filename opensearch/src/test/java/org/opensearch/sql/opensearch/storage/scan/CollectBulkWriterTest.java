@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,6 +32,8 @@ import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.search.SearchPhaseExecutionException;
+import org.opensearch.action.search.ShardSearchFailure;
 import org.opensearch.cluster.block.ClusterBlockException;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
@@ -39,6 +42,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
+import org.opensearch.sql.opensearch.response.error.ErrorMessageFactory;
 
 /** Unit tests for the collect bulk writer (no cluster). */
 class CollectBulkWriterTest {
@@ -628,12 +632,82 @@ class CollectBulkWriterTest {
             })
         .thenThrow(new ClusterBlockException(Set.of(IndexMetadata.INDEX_WRITE_BLOCK)));
     CollectBulkWriter w = writer(c, List.of(), 1000);
-    org.opensearch.OpenSearchStatusException e =
+    ClusterBlockException e =
         assertThrows(
-            org.opensearch.OpenSearchStatusException.class,
+            ClusterBlockException.class,
             () -> EnumerableCollectSink.writeRows(failingAfter(5000, null), w));
-    assertTrue(e.getMessage().contains("rows_written=1000"), e.getMessage());
     assertEquals(RestStatus.FORBIDDEN, e.status());
+    String body = ErrorMessageFactory.createErrorMessage(e, 500).toString();
+    assertTrue(body.contains("\"type\": \"ClusterBlockException\""), body);
+    assertTrue(body.contains("rows_written=1000; those rows stay in the destination"), body);
+  }
+
+  /** A whole-request failure before the first batch is written comes back unchanged. */
+  @Test
+  void wholeRequestFailureBeforeAnyBatchHasNoCount() {
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    ClusterBlockException block =
+        new ClusterBlockException(Set.of(IndexMetadata.INDEX_WRITE_BLOCK));
+    when(c.bulk(any())).thenThrow(block);
+    CollectBulkWriter w = writer(c, List.of(), 1000);
+    ClusterBlockException e =
+        assertThrows(
+            ClusterBlockException.class,
+            () -> EnumerableCollectSink.writeRows(failingAfter(10, null), w));
+    assertSame(block, e);
+    String body = ErrorMessageFactory.createErrorMessage(e, 500).toString();
+    assertFalse(body.contains("rows_written"), body);
+  }
+
+  /** A whole-request rejection after the budget, past earlier batches: same type, count added. */
+  @Test
+  void wholeRequestRejectionAfterEarlierBatchesKeepsItsType() {
+    OpenSearchClient ok = client(i -> null);
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    int[] calls = {0};
+    when(c.bulk(any()))
+        .thenAnswer(
+            inv -> {
+              if (calls[0]++ == 0) {
+                return ok.bulk(inv.getArgument(0));
+              }
+              throw new OpenSearchRejectedExecutionException("rejected");
+            });
+    CollectBulkWriter w = writer(c, List.of(), 1000).withSleeper(ms -> {});
+    OpenSearchRejectedExecutionException e =
+        assertThrows(
+            OpenSearchRejectedExecutionException.class,
+            () -> EnumerableCollectSink.writeRows(failingAfter(5000, null), w));
+    assertTrue(
+        e.getMessage().startsWith("rejected; collect stopped after rows_written=1000"),
+        e.getMessage());
+  }
+
+  /**
+   * A source search failing after some batches were written: executionFailure returns the failed
+   * search, and its rendered reason still gives the count.
+   */
+  @Test
+  void sourceSearchFailureMidWriteKeepsRowsWritten() {
+    SearchPhaseExecutionException spee =
+        new SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new ShardSearchFailure[] {
+              new ShardSearchFailure(new IllegalArgumentException("boom on page 3"))
+            });
+    RuntimeException fetch =
+        new org.opensearch.sql.exception.NonFallbackCalciteException(
+            "Failed to fetch data from the index",
+            new java.util.concurrent.ExecutionException(spee));
+    CollectBulkWriter w = writer(client(i -> null), List.of(), 1000);
+    assertThrows(
+        RuntimeException.class,
+        () -> EnumerableCollectSink.writeRows(failingAfter(2500, fetch), w));
+    // executionFailure surfaces the failed search itself; the count rides on it.
+    assertEquals(List.of("2000"), spee.getMetadata(EnumerableCollectSink.ROWS_WRITTEN_METADATA));
+    String body = ErrorMessageFactory.createErrorMessage(spee, 500).toString();
+    assertTrue(body.contains("rows_written=2000"), body);
   }
 
   /** A cancel during the final flush reports the rows too. */
@@ -649,6 +723,7 @@ class CollectBulkWriterTest {
         assertThrows(
             org.opensearch.core.tasks.TaskCancelledException.class,
             () -> EnumerableCollectSink.writeRows(failingAfter(10, null), w));
-    assertTrue(e.getMessage().contains("rows_written=0"), e.getMessage());
+    // Nothing was written, so no count (and no "those rows stay").
+    assertEquals("The task is cancelled.", e.getMessage());
   }
 }

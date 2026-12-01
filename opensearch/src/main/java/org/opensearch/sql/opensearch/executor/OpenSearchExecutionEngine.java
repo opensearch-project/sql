@@ -404,11 +404,15 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
     }
     // Same type, shard failures and cause, so every status and error-type rule that looks at a
     // failed search (a codegen failure is a 500) still applies; only the message gains the reasons.
-    return new SearchPhaseExecutionException(
-        shards.getPhaseName(),
-        shards.getMessage() + ": " + causes,
-        shards.getCause(),
-        shards.shardFailures());
+    SearchPhaseExecutionException rebuilt =
+        new SearchPhaseExecutionException(
+            shards.getPhaseName(),
+            shards.getMessage() + ": " + causes,
+            shards.getCause(),
+            shards.shardFailures());
+    // Metadata such as collect's rows_written count stays with the failure.
+    shards.getMetadataKeys().forEach(k -> rebuilt.addMetadata(k, shards.getMetadata(k)));
+    return rebuilt;
   }
 
   /**
