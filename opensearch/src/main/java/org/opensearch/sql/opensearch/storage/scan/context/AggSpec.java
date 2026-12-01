@@ -72,6 +72,8 @@ public final class AggSpec {
   // The pushdown operation queue to rewrite base agg
   private final List<PushDownOperation> operationsForAgg;
   @Nullable private final Integer bucketSize;
+  // Whether a batched merge of shard results in any order equals a single merge.
+  private final boolean mergesInAnyOrder;
 
   private AggSpec(
       Pair<List<AggregationBuilder>, OpenSearchAggregationResponseParser> baseBuilderAndParser,
@@ -81,7 +83,8 @@ public final class AggSpec {
       AggKind kind,
       LimitPushdownMode limitPushdownMode,
       List<PushDownOperation> operationsForAgg,
-      @Nullable Integer bucketSize) {
+      @Nullable Integer bucketSize,
+      boolean mergesInAnyOrder) {
     this.baseBuilderAndParser = baseBuilderAndParser;
     this.extendedTypeMapping = Map.copyOf(extendedTypeMapping);
     this.initialBucketNames = List.copyOf(initialBucketNames);
@@ -90,12 +93,14 @@ public final class AggSpec {
     this.limitPushdownMode = limitPushdownMode;
     this.operationsForAgg = List.copyOf(operationsForAgg);
     this.bucketSize = bucketSize;
+    this.mergesInAnyOrder = mergesInAnyOrder;
   }
 
   public static AggSpec create(
       Map<String, OpenSearchDataType> extendedTypeMapping,
       List<String> bucketNames,
-      Pair<List<AggregationBuilder>, OpenSearchAggregationResponseParser> builderAndParser) {
+      Pair<List<AggregationBuilder>, OpenSearchAggregationResponseParser> builderAndParser,
+      boolean mergesInAnyOrder) {
     AggregationBuilder rootBuilder =
         builderAndParser.getLeft().isEmpty() ? null : builderAndParser.getLeft().getFirst();
     AggKind kind = inferKind(rootBuilder);
@@ -107,7 +112,8 @@ public final class AggSpec {
         kind,
         inferBaseLimitPushdownMode(rootBuilder, kind),
         List.of(),
-        inferBucketSize(rootBuilder));
+        inferBucketSize(rootBuilder),
+        mergesInAnyOrder);
   }
 
   public boolean isCompositeAggregation() {
@@ -150,7 +156,8 @@ public final class AggSpec {
             PushDownType.SORT,
             collations,
             action -> action.pushDownSortIntoAggBucket(collations, fieldNames)),
-        bucketSize);
+        bucketSize,
+        mergesInAnyOrder);
   }
 
   public AggSpec withoutBucketSort() {
@@ -165,7 +172,8 @@ public final class AggSpec {
         kind,
         limitPushdownMode,
         removeOperations(PushDownType.SORT),
-        bucketSize);
+        bucketSize,
+        mergesInAnyOrder);
   }
 
   public AggSpec withSortMeasure(List<RelFieldCollation> collations, List<String> fieldNames) {
@@ -190,7 +198,8 @@ public final class AggSpec {
             PushDownType.SORT_AGG_METRICS,
             collations,
             action -> action.rePushDownSortAggMeasure(collations, fieldNames)),
-        resizedBucketSize);
+        resizedBucketSize,
+        mergesInAnyOrder);
   }
 
   public AggSpec withRareTop(RareTopDigest digest) {
@@ -206,7 +215,8 @@ public final class AggSpec {
         inferLimitPushdownMode(AggKind.RARE_TOP),
         replaceOperations(
             PushDownType.RARE_TOP, digest, action -> action.rePushDownRareTop(digest)),
-        digest.byList().isEmpty() ? digest.number() : DEFAULT_MAX_BUCKETS);
+        digest.byList().isEmpty() ? digest.number() : DEFAULT_MAX_BUCKETS,
+        mergesInAnyOrder);
   }
 
   public AggSpec withLimit(int size) {
@@ -233,7 +243,8 @@ public final class AggSpec {
             PushDownType.LIMIT,
             new LimitDigest(size, 0),
             action -> action.pushDownLimitIntoBucketSize(size)),
-        size);
+        size,
+        mergesInAnyOrder);
   }
 
   public AggPushDownAction buildAction() {

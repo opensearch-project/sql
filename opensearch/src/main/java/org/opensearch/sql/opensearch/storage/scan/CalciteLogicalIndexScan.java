@@ -415,7 +415,12 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
                           OpenSearchDataType.of(
                               OpenSearchTypeFactory.convertRelDataTypeToExprType(
                                   field.getType()))));
-      AggSpec aggSpec = AggSpec.create(extendedTypeMapping, bucketNames, builderAndParser);
+      AggSpec aggSpec =
+          AggSpec.create(
+              extendedTypeMapping,
+              bucketNames,
+              builderAndParser,
+              AggregateAnalyzer.mergesInAnyOrder(aggregate, project));
       // AggPushDownAction is lazily materialized by AggSpec.buildAction() and then this action
       // will materialize agg request builder.
       // The AGGREGATION pushdown operation in PushDownContext remains a no-op marker here.
