@@ -300,8 +300,8 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   }
 
   /**
-   * Bug 1: rename/eval after a pushed-down projection wrote the source names (`name`, not `who`),
-   * and id=who failed at runtime. Runs with pushdown on and off.
+   * Rename/eval after a pushed-down projection wrote the source names (`name`, not `who`), and
+   * id=who failed at runtime. Runs with pushdown on and off.
    */
   @Test
   public void testCollectWritesRenamedColumnsUnderOutputNames() throws IOException {
@@ -334,7 +334,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     }
   }
 
-  /** Bug 4: an alias, index.hidden=true and date math must not bypass the hidden-index guard. */
+  /** An alias, index.hidden=true and date math must not bypass the hidden-index guard. */
   @Test
   public void testCollectHiddenIndexGuardResolvesTheName() throws IOException {
     seed("collect_src_hidden");
@@ -358,7 +358,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(0L, count("collect_hidden_nodot"));
   }
 
-  /** Bug 4: wildcards, comma lists and _all are refused at analysis with a 400. */
+  /** Wildcards, comma lists and _all are refused at analysis with a 400. */
   @Test
   public void testCollectMultiIndexDestinationRefused() throws IOException {
     seed("collect_src_multi");
@@ -370,7 +370,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     }
   }
 
-  /** Bug 8: a dry run fails where the write would (missing destination, bad id field). */
+  /** A dry run fails where the write would (missing destination, bad id field). */
   @Test
   public void testCollectTestmodeValidatesLikeAWrite() throws IOException {
     seed("collect_src_tm_valid");
@@ -398,7 +398,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     }
   }
 
-  /** Bug 8: the preview drops all-null rows, which the write skips. */
+  /** The preview drops all-null rows, which the write skips. */
   @Test
   public void testCollectTestmodeOmitsAllNullRows() throws IOException {
     seed("collect_src_tm_null");
@@ -411,7 +411,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(3L, rowsWritten(executeQuery(ppl)));
   }
 
-  /** Bug 9: a missing destination gets the friendly analysis message, as a 400. */
+  /** A missing destination gets the friendly analysis message, as a 400. */
   @Test
   public void testCollectMissingDestinationIsFriendly400() throws IOException {
     seed("collect_src_missing400");
@@ -422,7 +422,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(400, status(e));
   }
 
-  /** Bug 9: a destination that is not an index (a system catalog table) gets a clear error. */
+  /** A destination that is not an index (a system catalog table) gets a clear error. */
   @Test
   public void testCollectNonIndexDestinationRefused() throws IOException {
     seed("collect_src_nonindex");
@@ -432,7 +432,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(400, status(e));
   }
 
-  /** Bug 13: a duplicate testmode used to be accepted, last value winning, so it wrote. */
+  /** A duplicate testmode used to be accepted, last value winning, so it wrote. */
   @Test
   public void testCollectDuplicateOptionRefused() throws IOException {
     seed("collect_src_dup");

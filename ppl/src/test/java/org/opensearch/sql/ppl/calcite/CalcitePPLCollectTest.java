@@ -144,7 +144,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
             + "        LogicalTableScan(table=[[scott, EMP]])\n");
   }
 
-  /** Bug 1: the sink keeps the query's column names, so a planner rewrite cannot lose a rename. */
+  /** The sink keeps the query's column names, so a planner rewrite cannot lose a rename. */
   @Test
   public void testCollectSinkCapturesQueryColumnNames() {
     LogicalCollectSink root =
@@ -250,20 +250,20 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     assertSemanticError("source=EMP | collect index=.system_index", "system or hidden");
   }
 
-  /** Bug 4: the destination is parsed like source=, so a quoted name resolves to the index. */
+  /** The destination is parsed like source=, so a quoted name resolves to the index. */
   @Test
   public void testCollectQuotedDestinationResolves() {
     LogicalCollectSink root = (LogicalCollectSink) getRelNode("source=EMP | collect index=`DEST`");
     assertEquals("[scott, DEST]", root.getTable().getQualifiedName().toString());
   }
 
-  /** Bug 4: `index=d as x` used to be read as the index `dasx`. */
+  /** `index=d as x` used to be read as the index `dasx`. */
   @Test
   public void testCollectDestinationAliasRefused() {
     assertSyntaxError("source=EMP | collect index=DEST as x", "does not take an alias");
   }
 
-  /** Bug 4: wildcards, comma lists and _all fan a write out; refuse them at analysis. */
+  /** Wildcards, comma lists and _all fan a write out; refuse them at analysis. */
   @Test
   public void testCollectMultiIndexDestinationsRefused() {
     for (String dest : List.of("DE*", "DEST, DEPT", "_all")) {
@@ -271,7 +271,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     }
   }
 
-  /** Bug 4: the resolved-target check (alias, date math, index.hidden) runs at analysis. */
+  /** The resolved-target check (alias, date math, index.hidden) runs at analysis. */
   @Test
   public void testCollectDestinationResolvingToHiddenIndexRefused() {
     assertSemanticError("source=EMP | collect index=HIDDEN_ALIAS", "system or hidden");
@@ -279,7 +279,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
         "source=EMP | collect index=HIDDEN_ALIAS testmode=true", "system or hidden");
   }
 
-  /** Bug 9: a table that is not an OpenSearch index gets a clear error, not CannotPlanException. */
+  /** A table that is not an OpenSearch index gets a clear error, not CannotPlanException. */
   @Test
   public void testCollectNonOpenSearchDestinationRefused() {
     assertSemanticError("source=EMP | collect index=DEPT", "is not an OpenSearch index");
@@ -292,21 +292,21 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     assertTrue(root.getRowType().getFieldNames().contains("ENAME"));
   }
 
-  /** Bug 8: a dry run must fail where the write would: missing destination. */
+  /** A dry run must fail where the write would: missing destination. */
   @Test
   public void testCollectTestmodeChecksDestinationExists() {
     assertSemanticError(
         "source=EMP | collect index=NONEXISTENT_DEST testmode=true", "does not exist");
   }
 
-  /** Bug 8: a dry run must fail where the write would: id field not in the input. */
+  /** A dry run must fail where the write would: id field not in the input. */
   @Test
   public void testCollectTestmodeChecksIdFields() {
     assertSemanticError(
         "source=EMP | fields ENAME | collect index=DEST id=EMPNO testmode=true", "EMPNO");
   }
 
-  /** Bug 8: the writer skips all-null rows, so the preview filters them out too. */
+  /** The writer skips all-null rows, so the preview filters them out too. */
   @Test
   public void testCollectTestmodeSkipsAllNullRows() {
     RelNode root = getRelNode("source=EMP | fields ENAME, COMM | collect index=DEST testmode=true");
@@ -323,7 +323,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
             + "WHERE `ENAME` IS NOT NULL OR `COMM` IS NOT NULL");
   }
 
-  /** Bug 13: every duplicate option is refused the same way (index= already was). */
+  /** Every duplicate option is refused the same way (index= already was). */
   @Test
   public void testCollectDuplicateOptionsRefused() {
     assertSyntaxError(
@@ -333,7 +333,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
         SyntaxCheckException.class, () -> getRelNode("source=EMP | collect index=DEST index=DEPT"));
   }
 
-  /** Bug 14: the input of the sink translates to Spark SQL like any other pipeline. */
+  /** The input of the sink translates to Spark SQL like any other pipeline. */
   @Test
   public void testCollectInputToSparkSql() {
     LogicalCollectSink root =
