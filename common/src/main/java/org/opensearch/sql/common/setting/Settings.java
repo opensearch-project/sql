@@ -46,6 +46,9 @@ public abstract class Settings {
     CALCITE_PUSHDOWN_ROWCOUNT_ESTIMATION_FACTOR(
         "plugins.calcite.pushdown.rowcount.estimation.factor"),
     CALCITE_SUPPORT_ALL_JOIN_TYPES("plugins.calcite.all_join_types.allowed"),
+    CALCITE_PLANNER_RULE_CALL_LIMIT("plugins.calcite.planner.rule_call_limit"),
+    CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT(
+        "plugins.calcite.planner.rule_call_limit_enforcement"),
 
     /** Query Settings. */
     FIELD_TYPE_TOLERANCE("plugins.query.field_type_tolerance"),

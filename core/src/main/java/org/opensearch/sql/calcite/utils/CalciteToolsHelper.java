@@ -102,6 +102,7 @@ import org.apache.calcite.util.Holder;
 import org.apache.calcite.util.Util;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.sql.calcite.CalcitePlanContext;
+import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesFactory;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesRules;
@@ -277,7 +278,12 @@ public class CalciteToolsHelper {
         CalcitePrepare.Context prepareContext,
         org.apache.calcite.plan.@Nullable Context externalContext,
         @Nullable RelOptCostFactory costFactory) {
-      RelOptPlanner planner = super.createPlanner(prepareContext, externalContext, costFactory);
+      // The cancel flag must be in the context when the planner is constructed; it is read once.
+      org.apache.calcite.plan.Context context =
+          RuleCallLimit.withCancelFlag(
+              externalContext != null ? externalContext : Contexts.of(prepareContext.config()));
+      RelOptPlanner planner = super.createPlanner(prepareContext, context, costFactory);
+      RuleCallLimit.attach(planner);
       EmptyValuesRules.register(planner);
       return planner;
     }
@@ -528,6 +534,37 @@ public class CalciteToolsHelper {
       return rc != null ? rc : e.getMessage();
     }
 
+    /**
+     * Rethrows a planning failure, reporting it as a rule call limit error when the query reached
+     * the limit: under reject the limit itself failed the query, and under truncate the cheapest
+     * plan found by then may be incomplete.
+     */
+    private static <E extends Exception> E ruleCallLimitError(E e, RuleCallLimit.Scope ruleCalls) {
+      if (!ruleCalls.exceeded()) {
+        return e;
+      }
+      Throwable cause = e;
+      while (cause != null && !(cause instanceof RuleCallLimit.ExceededException)) {
+        cause = cause.getCause();
+      }
+      RuleCallLimit.ExceededException exceeded =
+          cause != null
+              ? (RuleCallLimit.ExceededException) cause
+              : new RuleCallLimit.ExceededException(ruleCalls.budget().limit());
+      if (cause == null) {
+        exceeded.initCause(e);
+      }
+      throw ErrorReport.wrap(exceeded)
+          .location("while optimizing the query plan")
+          .code(ErrorCode.RESOURCE_LIMIT_EXCEEDED)
+          .details(
+              exceeded.getMessage()
+                  + " Raise "
+                  + RuleCallLimit.LIMIT_SETTING
+                  + " or simplify the query.")
+          .build();
+    }
+
     private static void enrichErrorsForSpecialCases(ErrorReport.Builder report, SQLException e) {
       String message = e.getMessage();
       if (message != null && message.contains(PLAN_PREPARATION_PREFIX) && e.getCause() != null) {
@@ -580,9 +617,17 @@ public class CalciteToolsHelper {
             };
         rel = rel.accept(shuttle);
 
-        try (Connection connection = context.connection) {
+        final RuleCallLimit.Scope ruleCalls = context.ruleCallScope;
+        try (Connection connection = context.connection;
+            RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCalls)) {
           final RelRunner runner = connection.unwrap(RelRunner.class);
-          return runner.prepareStatement(rel);
+          try {
+            return runner.prepareStatement(rel);
+          } catch (SQLException e) {
+            throw ruleCallLimitError(e, ruleCalls);
+          } catch (RuntimeException e) {
+            throw ruleCallLimitError(e, ruleCalls);
+          }
         } catch (SQLException e) {
           // Detect if error is due to window functions in unsupported context (bins on time fields)
           ErrorReport.Builder report =
