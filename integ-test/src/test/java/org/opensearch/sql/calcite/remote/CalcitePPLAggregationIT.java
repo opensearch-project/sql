@@ -1254,6 +1254,29 @@ public class CalcitePPLAggregationIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void testStackedStatsWithCountDistinctPlans() throws IOException {
+    // Used to loop in the Volcano planner until the node ran out of heap: the duplicate project
+    // pushdown guard never matched, so project pushdown over an aggregate-pushed scan kept
+    // producing
+    // new scans.
+    JSONObject actual =
+        executeQuery(
+            String.format(
+                "source=%s | stats dc(age) as a1, max(age) as a2 by age"
+                    + " | stats dc(a2) as a3 by a2, a1",
+                TEST_INDEX_BANK));
+    verifySchema(actual, schema("a3", "bigint"), schema("a2", "int"), schema("a1", "bigint"));
+    verifyDataRows(
+        actual,
+        rows(1, 28, 1),
+        rows(1, 32, 1),
+        rows(1, 33, 1),
+        rows(1, 34, 1),
+        rows(1, 36, 1),
+        rows(1, 39, 1));
+  }
+
+  @Test
   @RequiresCapability(STRICT_QUERY_REJECTION)
   public void testCountDistinctApprox() throws IOException {
     JSONObject actual =

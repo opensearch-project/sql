@@ -273,7 +273,7 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
     // `Project($1, $0) -> Sort(sort0=[1]) -> Project($1, $0) -> Aggregate(group={0},...)...`
     // We don't support pushing down the duplicated project here otherwise it will cause dead-loop.
     // `ProjectMergeRule` will help merge the duplicated projects.
-    if (this.getPushDownContext().containsDigest(newSchema.getFieldNames())) return null;
+    if (this.getPushDownContext().containsProjectDigest(newSchema.getFieldNames())) return null;
 
     // Projection may alter indicies in the collations.
     // E.g. When sorting age
