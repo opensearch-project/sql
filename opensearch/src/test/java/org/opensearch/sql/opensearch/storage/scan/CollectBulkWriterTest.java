@@ -247,7 +247,10 @@ class CollectBulkWriterTest {
     BulkResponse ok = new BulkResponse(new BulkItemResponse[0], 1);
     when(c.bulk(any()))
         .thenThrow(new OpenSearchRejectedExecutionException("rejected"))
-        .thenThrow(new OpenSearchStatusException("busy", RestStatus.TOO_MANY_REQUESTS))
+        .thenThrow(
+            new OpenSearchStatusException(
+                "OpenSearch exception [type=rejected_execution_exception, reason=busy]",
+                RestStatus.TOO_MANY_REQUESTS))
         .thenReturn(ok);
     CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(slept::add);
     w.add(new Object[] {"a", 1L});
@@ -306,11 +309,11 @@ class CollectBulkWriterTest {
   }
 
   /**
-   * A flood-stage block ({@code read_only_allow_delete}, 429) on the whole request is retried like
-   * any 429 until the budget runs out, then surfaces with its own status.
+   * A flood-stage block ({@code read_only_allow_delete}, 429) is not a rejection: like core's
+   * BulkProcessor, the writer retries only rejected executions, so the block fails at once.
    */
   @Test
-  void wholeRequestFloodStageBlockIsRetriedUntilTheBudgetRunsOut() {
+  void wholeRequestFloodStageBlockIsNotRetried() {
     List<Long> slept = new ArrayList<>();
     OpenSearchClient c = mock(OpenSearchClient.class);
     when(c.bulk(any()))
@@ -320,9 +323,25 @@ class CollectBulkWriterTest {
     w.add(new Object[] {"a", 1L});
     ClusterBlockException e = assertThrows(ClusterBlockException.class, w::finish);
     assertEquals(RestStatus.TOO_MANY_REQUESTS, e.status());
-    assertFalse(slept.isEmpty());
-    assertTrue(
-        slept.stream().mapToLong(Long::longValue).sum() <= CollectBulkWriter.MAX_BACKOFF_MILLIS);
+    assertEquals(List.of(), slept);
+  }
+
+  /** The same block through the REST client: a 429 status exception that is not a rejection. */
+  @Test
+  void wholeRequestRestFloodStageBlockIsNotRetried() {
+    List<Long> slept = new ArrayList<>();
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    when(c.bulk(any()))
+        .thenThrow(
+            new OpenSearchStatusException(
+                "OpenSearch exception [type=cluster_block_exception, reason=index [dest] blocked"
+                    + " by: [TOO_MANY_REQUESTS/12/disk usage exceeded flood-stage watermark,"
+                    + " index has read-only-allow-delete block];]",
+                RestStatus.TOO_MANY_REQUESTS));
+    CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(slept::add);
+    w.add(new Object[] {"a", 1L});
+    assertThrows(OpenSearchStatusException.class, w::finish);
+    assertEquals(List.of(), slept);
   }
 
   /**
@@ -357,7 +376,11 @@ class CollectBulkWriterTest {
                         ? new BulkItemResponse(
                             i,
                             DocWriteRequest.OpType.INDEX,
-                            failure(RestStatus.TOO_MANY_REQUESTS, "busy"))
+                            new BulkItemResponse.Failure(
+                                "dest",
+                                req.requests().get(i).id(),
+                                new RuntimeException("busy"),
+                                RestStatus.TOO_MANY_REQUESTS))
                         : new BulkItemResponse(
                             i,
                             DocWriteRequest.OpType.INDEX,
@@ -425,13 +448,85 @@ class CollectBulkWriterTest {
         ((IndexRequest) seen.get(1).requests().get(1)).sourceAsMap());
   }
 
-  /** Without id=, a whole-request rejection is resent as fresh requests, which core accepts. */
+  /**
+   * Without id=, the resent copy of a 429 item carries the id its first send got, so it routes to
+   * the same shard and converges; op type CREATE keeps a resend from writing the row twice.
+   */
   @Test
-  void rejectedAutoIdWholeRequestIsResentAsCoreAccepts() {
+  void rejectedAutoIdItemIsResentWithItsFirstIdAsCreate() {
     CollectBulkWriter w =
-        writer(coreLikeClient(List.of("whole")), List.of(), 100).withSleeper(ms -> {});
+        writer(coreLikeClient(List.of("item", "item")), List.of(), 100).withSleeper(ms -> {});
+    w.add(new Object[] {"a", 1L});
+    w.finish();
+    IndexRequest first = (IndexRequest) seen.get(0).requests().get(0);
+    IndexRequest second = (IndexRequest) seen.get(1).requests().get(0);
+    IndexRequest third = (IndexRequest) seen.get(2).requests().get(0);
+    assertNotNull(first.id());
+    assertEquals(first.id(), second.id());
+    assertEquals(first.id(), third.id());
+    assertEquals(DocWriteRequest.OpType.CREATE, second.opType());
+    assertEquals(DocWriteRequest.OpType.CREATE, third.opType());
+  }
+
+  /** Over the REST client the sent request has no id; the item response carries the one used. */
+  @Test
+  void rejectedAutoIdItemTakesItsIdFromTheItemResponse() {
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    when(c.bulk(any()))
+        .thenAnswer(
+            inv -> {
+              BulkRequest req = inv.getArgument(0);
+              seen.add(req);
+              BulkItemResponse item =
+                  seen.size() == 1
+                      ? new BulkItemResponse(
+                          0,
+                          DocWriteRequest.OpType.INDEX,
+                          new BulkItemResponse.Failure(
+                              "dest",
+                              "auto1",
+                              new RuntimeException("busy"),
+                              RestStatus.TOO_MANY_REQUESTS))
+                      : new BulkItemResponse(
+                          0,
+                          DocWriteRequest.OpType.CREATE,
+                          new IndexResponse(
+                              new ShardId("dest", "_na_", 0), "auto1", 1, 1, 1, true));
+              return new BulkResponse(new BulkItemResponse[] {item}, 1);
+            });
+    CollectBulkWriter w = writer(c, List.of(), 100).withSleeper(ms -> {});
     w.add(new Object[] {"a", 1L});
     assertEquals(1, w.finish().rowsWritten());
+    IndexRequest resent = (IndexRequest) seen.get(1).requests().get(0);
+    assertEquals("auto1", resent.id());
+    assertEquals(DocWriteRequest.OpType.CREATE, resent.opType());
+  }
+
+  /** A resent id-less row that already exists (409) was written by an earlier send: count once. */
+  @Test
+  void resentAutoIdConflictCountsAsWritten() {
+    int[] calls = {0};
+    CollectBulkWriter w =
+        writer(
+                client(
+                    i ->
+                        calls[0]++ == 0
+                            ? failure(RestStatus.TOO_MANY_REQUESTS, "busy")
+                            : failure(RestStatus.CONFLICT, "version conflict, document exists")),
+                List.of(),
+                100)
+            .withSleeper(ms -> {});
+    w.add(new Object[] {"a", 1L});
+    assertEquals(1, w.finish().rowsWritten());
+  }
+
+  /** A 409 on a first send is a real failure (only a resend of an id-less row may conflict). */
+  @Test
+  void conflictOnAFirstSendFails() {
+    CollectBulkWriter w =
+        writer(client(i -> failure(RestStatus.CONFLICT, "conflict")), List.of(), 100);
+    w.add(new Object[] {"a", 1L});
+    assertThrows(OpenSearchStatusException.class, w::finish);
   }
 
   /** With id=, the resent item keeps its id and op type. */

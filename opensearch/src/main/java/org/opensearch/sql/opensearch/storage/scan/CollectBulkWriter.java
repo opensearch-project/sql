@@ -6,6 +6,7 @@
 package org.opensearch.sql.opensearch.storage.scan;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,6 +59,9 @@ final class CollectBulkWriter {
   private LongConsumer sleeper = CollectBulkWriter::sleep;
   private BulkRequest bulk = new BulkRequest();
   private long written = 0;
+
+  /** Ids of id-less rows the current batch resent as CREATE with the id of their first send. */
+  private final Set<String> resentAutoIds = new HashSet<>();
 
   /** Guesses the row shape from the row object; prefer the constructor taking the row format. */
   CollectBulkWriter(
@@ -173,6 +177,7 @@ final class CollectBulkWriter {
     BulkRequest pending = request;
     java.util.Iterator<Long> backoff = boundedBackoff().iterator();
     long okInBatch = 0;
+    resentAutoIds.clear();
     while (true) {
       BulkResponse response;
       try {
@@ -183,7 +188,7 @@ final class CollectBulkWriter {
         if (isRejection(e) && backoff.hasNext()) {
           sleeper.accept(backoff.next());
           BulkRequest again = new BulkRequest();
-          pending.requests().forEach(r -> again.add(resendable((IndexRequest) r)));
+          pending.requests().forEach(r -> again.add(resendable((IndexRequest) r, null)));
           pending = again;
           continue;
         }
@@ -196,11 +201,16 @@ final class CollectBulkWriter {
       long failed = 0;
       long retried = 0;
       for (BulkItemResponse item : response.getItems()) {
+        IndexRequest sent = (IndexRequest) pending.requests().get(item.getItemId());
         if (!item.isFailed()) {
+          okInBatch++;
+        } else if (item.getFailure().getStatus() == RestStatus.CONFLICT
+            && resentAutoIds.contains(sent.id())) {
+          // A resent id-less row (op type CREATE) that exists: an earlier send wrote it.
           okInBatch++;
         } else if (item.getFailure().getStatus() == RestStatus.TOO_MANY_REQUESTS
             && backoff.hasNext()) {
-          retry.add(resendable((IndexRequest) pending.requests().get(item.getItemId())));
+          retry.add(resendable(sent, item.getId()));
           retried++;
         } else {
           failed++;
@@ -231,20 +241,41 @@ final class CollectBulkWriter {
   /**
    * A fresh copy of a sent request. Core's bulk action stamps an auto-generated id and timestamp on
    * each id-less request it receives, and refuses a request that already carries them, so a
-   * rejected request cannot be sent again as is. Without {@code id=} the copy gets a new auto id
-   * (the rejected item was not written); with it, the copy keeps the computed id.
+   * rejected request cannot be sent again as is. With {@code id=} the copy keeps the computed id.
+   * Without it, the copy takes the id the first send got ({@code assignedId} from the item
+   * response, else the one core stamped on the request) with op type CREATE: the same id routes to
+   * the same shard, so retries converge, and CREATE keeps a resend from writing the row twice. A
+   * request that never got an id (a whole request rejected before core reached it) was not written
+   * and is resent as a fresh id-less request.
    */
-  private IndexRequest resendable(IndexRequest sent) {
+  private IndexRequest resendable(IndexRequest sent, String assignedId) {
     IndexRequest copy = new IndexRequest(index).source(sent.source(), sent.getContentType());
     if (!idPositions.isEmpty()) {
       copy.id(sent.id()).opType(DocWriteRequest.OpType.INDEX);
+      return copy;
+    }
+    String id = assignedId != null ? assignedId : sent.id();
+    if (id != null) {
+      copy.id(id).opType(DocWriteRequest.OpType.CREATE);
+      resentAutoIds.add(id);
     }
     return copy;
   }
 
+  /**
+   * Whether a whole-request failure is a rejected execution (full write queue, indexing pressure),
+   * the only failure retried, as in core's BulkProcessor. A 429 block ({@code
+   * read_only_allow_delete}) is not one: waiting out the budget would not lift it. Over the REST
+   * client a rejection arrives as a 429 status exception naming its type.
+   */
   private static boolean isRejection(RuntimeException e) {
-    return ExceptionsHelper.unwrap(e, OpenSearchRejectedExecutionException.class) != null
-        || ExceptionsHelper.status(e) == RestStatus.TOO_MANY_REQUESTS;
+    if (ExceptionsHelper.unwrap(e, OpenSearchRejectedExecutionException.class) != null) {
+      return true;
+    }
+    return e instanceof OpenSearchStatusException
+        && ((OpenSearchStatusException) e).status() == RestStatus.TOO_MANY_REQUESTS
+        && e.getMessage() != null
+        && e.getMessage().contains("rejected_execution_exception");
   }
 
   /**
