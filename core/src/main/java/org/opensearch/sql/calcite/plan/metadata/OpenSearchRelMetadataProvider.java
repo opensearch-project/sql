@@ -17,7 +17,10 @@ public final class OpenSearchRelMetadataProvider {
 
   public static final RelMetadataProvider INSTANCE =
       ChainedRelMetadataProvider.of(
-          ImmutableList.of(OpenSearchRelMdCollation.SOURCE, DefaultRelMetadataProvider.INSTANCE));
+          ImmutableList.of(
+              OpenSearchRelMdCollation.SOURCE,
+              OpenSearchRelMdColumnOrigins.SOURCE,
+              DefaultRelMetadataProvider.INSTANCE));
 
   private OpenSearchRelMetadataProvider() {}
 }

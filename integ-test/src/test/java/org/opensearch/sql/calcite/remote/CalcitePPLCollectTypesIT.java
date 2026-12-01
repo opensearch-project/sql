@@ -108,6 +108,30 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("x", n.getString("a"));
   }
 
+  /**
+   * Regression: after {@code expand}, a nested field's member timestamps lost their type and were
+   * written as {@code yyyy-MM-dd HH:mm:ss}, which a date-mapped destination refused with 400.
+   */
+  @Test
+  public void testExpandNestedTimestampsAreIso() throws IOException {
+    String mapping =
+        "{\"mappings\":{\"properties\":{\"nest\":{\"type\":\"nested\",\"properties\":{"
+            + "\"a\":{\"type\":\"keyword\"},\"ts\":{\"type\":\"date\"}}}}}}";
+    String dest =
+        "{\"mappings\":{\"properties\":{\"nest\":{\"properties\":{"
+            + "\"a\":{\"type\":\"keyword\"},\"ts\":{\"type\":\"date\"}}}}}}";
+    put("/collect_t_exp_src", mapping);
+    put("/collect_t_exp_dst", dest);
+    put(
+        "/collect_t_exp_src/_doc/1?refresh=true",
+        "{\"nest\":[{\"a\":\"x\",\"ts\":\"2026-11-20T00:00:00Z\"}]}");
+    executeQuery(
+        "source=collect_t_exp_src | expand nest | fields nest | collect index=collect_t_exp_dst");
+    JSONObject nest = source("collect_t_exp_dst").getJSONObject("nest");
+    assertEquals("x", nest.getString("a"));
+    assertEquals("2026-11-20T00:00:00Z", nest.getString("ts"));
+  }
+
   /** Intervals carry their unit. */
   @Test
   public void testIntervalsAreWrittenAsIsoDurations() throws IOException {
