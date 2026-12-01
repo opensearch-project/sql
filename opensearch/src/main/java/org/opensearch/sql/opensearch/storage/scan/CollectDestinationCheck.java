@@ -88,7 +88,8 @@ public final class CollectDestinationCheck {
   /**
    * The index a write to alias {@code alias} goes to: the one marked {@code is_write_index}, or the
    * only index of the alias. Null when there is none, or when the caller may not read the alias
-   * (then every index behind it is checked).
+   * (then every index behind it is checked). Throws when it points to several indices and none is
+   * the write index.
    */
   private static String writeIndex(NodeClient node, String alias) {
     Map<String, List<AliasMetadata>> aliases;
@@ -107,6 +108,14 @@ public final class CollectDestinationCheck {
           indices.add(e.getKey());
         }
       }
+    }
+    if (indices.size() > 1) {
+      // The bulk write refuses this alias, as core does; so does testmode, up front.
+      throw new SemanticCheckException(
+          String.format(
+              "collect cannot write to alias [%s]: no write index is defined. It points to"
+                  + " several indices, none with is_write_index=true.",
+              alias));
     }
     return indices.size() == 1 ? indices.get(0) : null;
   }

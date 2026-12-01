@@ -523,4 +523,24 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     }
     assertEquals(0L, count("collect_dest_empty"));
   }
+
+  /** testmode runs the same checks as a write: an alias with no write index is refused up front. */
+  @Test
+  public void testCollectAliasWithoutWriteIndexRefusedLikeAWrite() throws IOException {
+    seed("collect_src_alias");
+    createIndex("collect_alias_a", MAPPING);
+    createIndex("collect_alias_b", MAPPING);
+    Request alias = new Request("POST", "/_aliases");
+    alias.setJsonEntity(
+        "{\"actions\":[{\"add\":{\"index\":\"collect_alias_a\",\"alias\":\"collect_alias_multi\"}},"
+            + "{\"add\":{\"index\":\"collect_alias_b\",\"alias\":\"collect_alias_multi\"}}]}");
+    client().performRequest(alias);
+    for (String suffix : new String[] {" testmode=true", ""}) {
+      Exception e =
+          assertQueryFails(
+              "source=collect_src_alias | fields id | collect index=collect_alias_multi" + suffix);
+      verifyErrorMessageContains(e, "no write index");
+      assertEquals(400, status(e));
+    }
+  }
 }
