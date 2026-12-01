@@ -1286,6 +1286,23 @@ public class CalcitePPLAggregationIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void testHeadWithOffsetAfterGlobalStatsPlans() throws IOException {
+    // Used to loop in the Volcano planner until the node ran out of heap: limit pushdown over an
+    // aggregate with an offset kept the sort above the new scan and pushed the same limit again.
+    JSONObject actual =
+        executeQuery(
+            String.format("source=%s | stats avg(balance) as a | head 1 from 1", TEST_INDEX_BANK));
+    verifySchema(actual, schema("a", "double"));
+    verifyDataRows(actual);
+
+    actual =
+        executeQuery(
+            String.format(
+                "source=%s | stats count() as c by gender | head 1 from 1", TEST_INDEX_BANK));
+    verifyDataRows(actual, rows(4, "M"));
+  }
+
+  @Test
   public void testStackedStatsWithCountDistinctPlans() throws IOException {
     // Used to loop in the Volcano planner until the node ran out of heap: the duplicate project
     // pushdown guard never matched, so project pushdown over an aggregate-pushed scan kept

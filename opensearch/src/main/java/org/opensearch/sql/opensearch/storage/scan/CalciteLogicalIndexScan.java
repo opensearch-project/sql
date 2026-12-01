@@ -433,6 +433,12 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
 
   public AbstractRelNode pushDownLimit(LogicalSort sort, Integer limit, Integer offset) {
     try {
+      LimitDigest digest = new LimitDigest(limit, offset);
+      if (pushDownContext.containsDigestOnTop(digest)) {
+        // The same limit is already the last pushdown. With an offset, the aggregate branch keeps
+        // the sort above the new scan, so without this the rule would match again forever.
+        return null;
+      }
       if (pushDownContext.isAggregatePushed()) {
         int totalSize = limit + offset;
         AggSpec aggSpec = pushDownContext.getAggSpec();
@@ -460,14 +466,9 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
         } else {
           action = (OSRequestBuilderAction) requestBuilder -> {};
         }
-        newScan.pushDownContext.add(PushDownType.LIMIT, new LimitDigest(limit, offset), action);
+        newScan.pushDownContext.add(PushDownType.LIMIT, digest, action);
         return offset > 0 ? sort.copy(sort.getTraitSet(), List.of(newScan)) : newScan;
       } else {
-        LimitDigest digest = new LimitDigest(limit, offset);
-        if (pushDownContext.containsDigestOnTop(digest)) {
-          // avoid stack overflow
-          return null;
-        }
         CalciteLogicalIndexScan newScan = this.copyWithNewSchema(getRowType());
         newScan.pushDownContext.add(
             PushDownType.LIMIT,
