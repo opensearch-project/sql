@@ -274,6 +274,17 @@ class CollectDocsTest {
     assertEquals(strings, types.get(2));
   }
 
+  /** An array inside an array arrives as a JDBC array; its timestamps are written as ISO too. */
+  @Test
+  void timestampsInANestedArrayAreWrittenAsIso8601Utc() throws Exception {
+    RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
+    RelDataType nested = TF.createArrayType(TF.createArrayType(ts, -1), -1);
+    java.sql.Array inner = org.mockito.Mockito.mock(java.sql.Array.class);
+    org.mockito.Mockito.when(inner.getArray()).thenReturn(new Object[] {"2026-11-23 10:00:00"});
+    assertEquals(
+        List.of(List.of("2026-11-23T10:00:00Z")), doc("x", nested, List.of(inner)).get("x"));
+  }
+
   /** Regression: a timestamp nested in a struct was not converted to ISO. */
   @Test
   void timestampNestedInStructIsWrittenAsIso8601Utc() {

@@ -189,6 +189,15 @@ final class CollectDocs {
       }
       return out;
     }
+    if (value instanceof java.sql.Array sqlArray) {
+      // An array inside an array arrives as a JDBC array; read it like the outer one.
+      try {
+        Object inner = sqlArray.getArray();
+        value = inner instanceof Object[] o ? Arrays.asList(o) : inner;
+      } catch (java.sql.SQLException e) {
+        throw new IllegalStateException("collect cannot read a nested array value", e);
+      }
+    }
     if (value instanceof Object[] arr) {
       if (type != null && type.getSqlTypeName() == SqlTypeName.ROW) {
         List<RelDataTypeField> fields = type.getFieldList();
