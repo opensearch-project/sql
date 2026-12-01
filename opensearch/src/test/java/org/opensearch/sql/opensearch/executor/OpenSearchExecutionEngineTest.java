@@ -387,10 +387,40 @@ class OpenSearchExecutionEngineTest {
     RuntimeException e =
         OpenSearchExecutionEngine.executionFailure(
             new SQLException("exception while executing query", new RuntimeException(shards)));
-    assertTrue(e.getMessage().contains("boom on page 3"), e.getMessage());
+    // The report keeps the failed search (type, status) and gives the count in its reason.
+    org.opensearch.sql.common.error.ErrorReport report =
+        (org.opensearch.sql.common.error.ErrorReport) e;
+    assertSame(
+        org.opensearch.action.search.SearchPhaseExecutionException.class,
+        report.getCause().getClass());
     assertEquals(
         java.util.List.of("2000"),
-        ((org.opensearch.OpenSearchException) e).getMetadata("opensearch.collect_rows_written"));
+        ((org.opensearch.OpenSearchException) report.getCause())
+            .getMetadata("opensearch.collect_rows_written"));
+    assertTrue(report.getReason().contains("boom on page 3"), report.getReason());
+    assertTrue(report.getReason().contains("rows_written=2000"), report.getReason());
+    assertEquals("SearchPhaseExecutionException", report.getExceptionType());
+  }
+
+  /** A whole-request failure mid-write: original type in the report, count in the reason. */
+  @Test
+  void execution_failure_adds_collect_rows_written_to_the_reason() {
+    org.opensearch.cluster.block.ClusterBlockException block =
+        new org.opensearch.cluster.block.ClusterBlockException(
+            java.util.Set.of(org.opensearch.cluster.metadata.Metadata.CLUSTER_READ_ONLY_BLOCK));
+    block.addMetadata("opensearch.collect_rows_written", "8000");
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(block)));
+    org.opensearch.sql.common.error.ErrorReport report =
+        (org.opensearch.sql.common.error.ErrorReport) e;
+    assertSame(block, report.getCause());
+    assertEquals(
+        "blocked by: [FORBIDDEN/6/cluster read-only (api)]; collect stopped after"
+            + " rows_written=8000; those rows stay in the destination.",
+        report.getReason());
+    // The REST layer (SyncErrorReportRenderer.statusCodeFor) takes the status from the cause.
+    assertEquals(org.opensearch.core.rest.RestStatus.FORBIDDEN, block.status());
   }
 
   @Test

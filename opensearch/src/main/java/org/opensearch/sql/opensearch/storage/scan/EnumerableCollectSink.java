@@ -190,9 +190,9 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
         // Nothing was written: the failure as it is.
         throw cancelled ? new TaskCancelledException("The task is cancelled.") : e;
       }
-      String suffix = rowsWrittenSuffix(String.valueOf(written));
+      String n = String.valueOf(written);
       if (cancelled) {
-        throw new TaskCancelledException("The task is cancelled" + suffix);
+        throw new TaskCancelledException(withRowsWritten("The task is cancelled.", n));
       }
       // An OpenSearch exception (a whole-request failure, or a failed search of the source inside
       // a wrapper) keeps its type, status and message: the count rides on it as metadata, and the
@@ -203,10 +203,10 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
       }
       if (e instanceof NonFallbackCalciteException) {
         // A resource-monitor trip or a failed fetch: same type, so it keeps its status.
-        throw new NonFallbackCalciteException(message + suffix, e);
+        throw new NonFallbackCalciteException(withRowsWritten(message, n), e);
       }
       if (e instanceof OpenSearchRejectedExecutionException) {
-        throw new OpenSearchRejectedExecutionException(message + suffix);
+        throw new OpenSearchRejectedExecutionException(withRowsWritten(message, n));
       }
       throw e;
     }
@@ -218,9 +218,13 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
    */
   public static final String ROWS_WRITTEN_METADATA = "opensearch.collect_rows_written";
 
-  /** The text added to a failure's message once rows were written. */
-  public static String rowsWrittenSuffix(String written) {
-    return "; collect stopped after rows_written="
+  /** A failure's message with the rows already written added, after a {@code ;} or {@code .}. */
+  public static String withRowsWritten(String message, String written) {
+    String base = message == null ? "" : message.strip();
+    String sep = base.isEmpty() ? "" : base.endsWith(";") || base.endsWith(".") ? " " : "; ";
+    return base
+        + sep
+        + "collect stopped after rows_written="
         + written
         + "; those rows stay in the destination.";
   }

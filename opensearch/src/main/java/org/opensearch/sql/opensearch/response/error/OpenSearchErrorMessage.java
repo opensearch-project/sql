@@ -27,7 +27,7 @@ public class OpenSearchErrorMessage extends ErrorMessage {
     List<String> written =
         ((OpenSearchException) exception).getMetadata(EnumerableCollectSink.ROWS_WRITTEN_METADATA);
     if (written != null && !written.isEmpty()) {
-      reason += EnumerableCollectSink.rowsWrittenSuffix(written.get(0));
+      reason = EnumerableCollectSink.withRowsWritten(reason, written.get(0));
     }
     return reason;
   }

@@ -79,6 +79,7 @@ import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.protector.ExecutionProtector;
 import org.opensearch.sql.opensearch.functions.DistinctCountApproxAggFunction;
 import org.opensearch.sql.opensearch.functions.GeoIpFunction;
+import org.opensearch.sql.opensearch.storage.scan.EnumerableCollectSink;
 import org.opensearch.sql.planner.physical.PhysicalPlan;
 import org.opensearch.sql.protocol.response.format.Format;
 import org.opensearch.sql.storage.TableScanOperator;
@@ -380,12 +381,29 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
         ExceptionsHelper.unwrap(
             e, OpenSearchException.class, OpenSearchRejectedExecutionException.class);
     if (cause instanceof SearchPhaseExecutionException shards) {
-      return withShardRootCauses(shards);
+      return withRowsWritten(withShardRootCauses(shards));
     }
     if (cause instanceof RuntimeException runtime) {
-      return runtime;
+      return withRowsWritten(runtime);
     }
     return new RuntimeException(e);
+  }
+
+  /**
+   * A {@code collect} that failed after writing rows marks the OpenSearch exception with the count
+   * (its message cannot change without changing its type). The error report keeps the exception, so
+   * its type and status, and adds the count to the reason and details.
+   */
+  private static RuntimeException withRowsWritten(RuntimeException failure) {
+    if (!(failure instanceof OpenSearchException os)) {
+      return failure;
+    }
+    List<String> written = os.getMetadata(EnumerableCollectSink.ROWS_WRITTEN_METADATA);
+    if (written == null || written.isEmpty()) {
+      return failure;
+    }
+    String message = EnumerableCollectSink.withRowsWritten(os.getMessage(), written.get(0));
+    return ErrorReport.wrap(os).reason(message).details(message).build();
   }
 
   /**
