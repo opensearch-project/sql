@@ -978,8 +978,15 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       }
       return context.relBuilder.peek();
     }
-    context.relBuilder.push(
-        LogicalCollectSink.create(context.relBuilder.build(), dest, node.getIdFields()));
+    RelNode input = context.relBuilder.build();
+    if (input instanceof org.apache.calcite.rel.core.Values values
+        && values.getTuples().isEmpty()) {
+      // The planner proves the input empty (head 0, where 1=0): nothing to write. The Volcano
+      // planner never offers the sink over an empty Values to the write rule, so answer directly.
+      context.relBuilder.values(new String[] {"rows_written", "rows_failed"}, 0L, 0L);
+      return context.relBuilder.peek();
+    }
+    context.relBuilder.push(LogicalCollectSink.create(input, dest, node.getIdFields()));
     return context.relBuilder.peek();
   }
 

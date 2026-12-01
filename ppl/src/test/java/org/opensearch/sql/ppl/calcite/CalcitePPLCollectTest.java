@@ -101,6 +101,19 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
             + "  LogicalTableScan(table=[[scott, EMP]])\n");
   }
 
+  /** An input the planner proves empty plans to the zero-count row, not an unplannable sink. */
+  @Test
+  public void testCollectOverEmptyInputPlans() {
+    for (String stage : new String[] {"head 0", "where 1=0"}) {
+      RelNode root = getRelNode("source=EMP | " + stage + " | collect index=DEST");
+      assertTrue(stage, root instanceof org.apache.calcite.rel.core.Values);
+      assertEquals(
+          stage, List.of("rows_written", "rows_failed"), root.getRowType().getFieldNames());
+      assertEquals(
+          stage, "[[0, 0]]", ((org.apache.calcite.rel.core.Values) root).getTuples().toString());
+    }
+  }
+
   @Test
   public void testCollectAfterStats() {
     RelNode root = getRelNode("source=EMP | stats count() by DEPTNO | collect index=DEST");

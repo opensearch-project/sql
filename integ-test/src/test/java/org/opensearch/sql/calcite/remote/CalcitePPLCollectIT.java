@@ -506,4 +506,21 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(400, status(e));
     assertEquals(2000L, count("collect_dest_nullid"));
   }
+
+  /** An input the planner proves empty (head 0, where 1=0) writes nothing, like where n > 1000. */
+  @Test
+  public void testCollectOverEmptyInputWritesNothing() throws IOException {
+    seed("collect_src_empty");
+    createIndex("collect_dest_empty", MAPPING);
+    for (String stage : new String[] {"head 0", "where 1=0", "where id > 1000"}) {
+      JSONObject result =
+          executeQuery(
+              "source=collect_src_empty | fields id | "
+                  + stage
+                  + " | collect index=collect_dest_empty");
+      assertEquals(stage, 0L, rowsWritten(result));
+      assertEquals(stage, 0L, result.getJSONArray("datarows").getJSONArray(0).getLong(1));
+    }
+    assertEquals(0L, count("collect_dest_empty"));
+  }
 }
