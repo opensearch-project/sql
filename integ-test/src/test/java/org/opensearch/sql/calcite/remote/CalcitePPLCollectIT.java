@@ -559,5 +559,18 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
       verifyErrorMessageContains(e, "no write index");
       assertEquals(400, status(e));
     }
+    // One index, explicitly not the write index: core refuses the write, so testmode does too.
+    Request single = new Request("POST", "/_aliases");
+    single.setJsonEntity(
+        "{\"actions\":[{\"add\":{\"index\":\"collect_alias_a\",\"alias\":\"collect_alias_one\","
+            + "\"is_write_index\":false}}]}");
+    client().performRequest(single);
+    for (String suffix : new String[] {" testmode=true", ""}) {
+      Exception e =
+          assertQueryFails(
+              "source=collect_src_alias | fields id | collect index=collect_alias_one" + suffix);
+      verifyErrorMessageContains(e, "no write index");
+      assertEquals(400, status(e));
+    }
   }
 }

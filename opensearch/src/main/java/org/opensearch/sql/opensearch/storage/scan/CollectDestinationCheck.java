@@ -99,11 +99,16 @@ public final class CollectDestinationCheck {
       return null;
     }
     List<String> indices = new ArrayList<>();
+    boolean explicitlyNotWrite = false;
     for (Map.Entry<String, List<AliasMetadata>> e : aliases.entrySet()) {
       for (AliasMetadata a : e.getValue()) {
         if (a.alias().equals(alias)) {
           if (Boolean.TRUE.equals(a.writeIndex())) {
             return e.getKey();
+          }
+          if (Boolean.FALSE.equals(a.writeIndex())) {
+            // Explicitly not the write index: core refuses the write even when it is the only one.
+            explicitlyNotWrite = true;
           }
           indices.add(e.getKey());
         }
@@ -115,6 +120,13 @@ public final class CollectDestinationCheck {
           String.format(
               "collect cannot write to alias [%s]: no write index is defined. It points to"
                   + " several indices, none with is_write_index=true.",
+              alias));
+    }
+    if (explicitlyNotWrite) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect cannot write to alias [%s]: no write index is defined. Its only index has"
+                  + " is_write_index=false.",
               alias));
     }
     return indices.size() == 1 ? indices.get(0) : null;
