@@ -26,6 +26,7 @@ import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.sql.calcite.CalcitePlanContext;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.executor.ExecutionDispatcher;
 import org.opensearch.sql.executor.ExecutionEngine;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
@@ -60,6 +61,18 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
   @Override
   public void dispatchTask(RelNode plan, CalcitePlanContext context, Runnable task) {
     dispatchInternal(plan, context, task, null);
+  }
+
+  /** Same mapping as {@code QueryService#propagateCalciteError}. */
+  static Exception asException(Throwable t) {
+    if (t instanceof Exception e) {
+      return e;
+    }
+    if (t instanceof ExceptionInInitializerError init
+        && init.getException() instanceof Exception e) {
+      return e;
+    }
+    return new CalciteUnsupportedException(t.getMessage(), t);
   }
 
   private void dispatchInternal(
@@ -113,7 +126,13 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               // Script plans do their real work on this thread, so account it to the query here.
               accounting = ThreadResourceAccounting.enter(cancellableTask);
               task.run();
-            } catch (Exception e) {
+            } catch (VirtualMachineError e) {
+              // Fast-fail on OOM and the like, as QueryService does.
+              throw e;
+            } catch (Throwable t) {
+              // Generated query code can throw an Error (e.g. ExceptionInInitializerError when a
+              // constant fails to fold). Left uncaught on this pool, OpenSearch exits the node.
+              Exception e = asException(t);
               Exception failure = e;
               if (OpenSearchQueryManager.timedOut(cancellableTask, deadlineExpired)) {
                 LOG.error("Query was stopped after exceeding the timeout of {}", timeout);
