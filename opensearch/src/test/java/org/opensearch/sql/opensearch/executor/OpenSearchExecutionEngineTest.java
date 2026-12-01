@@ -347,7 +347,29 @@ class OpenSearchExecutionEngineTest {
     assertTrue(e.getMessage().contains(why), e.getMessage());
     assertTrue(e.getMessage().startsWith("all shards failed"), e.getMessage());
     assertEquals(shards.status(), org.opensearch.ExceptionsHelper.status(e));
-    assertSame(shards, e.getCause());
+  }
+
+  /** A failed search keeps its exception type, so a codegen failure is still reported as a 500. */
+  @Test
+  void execution_failure_keeps_the_search_failure_type() {
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException(
+                      "failed to create query: Failed to compile inline script"))
+            });
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    assertSame(org.opensearch.action.search.SearchPhaseExecutionException.class, e.getClass());
+    assertSame(shards.getCause(), e.getCause());
+    assertTrue(e.getMessage().contains("Failed to compile inline script"), e.getMessage());
+    assertEquals(
+        org.opensearch.core.rest.RestStatus.INTERNAL_SERVER_ERROR,
+        org.opensearch.ExceptionsHelper.status(e));
   }
 
   @Test

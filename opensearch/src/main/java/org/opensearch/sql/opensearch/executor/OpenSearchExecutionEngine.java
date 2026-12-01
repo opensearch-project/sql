@@ -44,7 +44,6 @@ import org.apache.logging.log4j.Logger;
 import org.locationtech.jts.geom.Point;
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchException;
-import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchPhaseExecutionException;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.sql.ast.statement.ExplainMode;
@@ -403,8 +402,13 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
     if (causes.isEmpty()) {
       return shards;
     }
-    return new OpenSearchStatusException(
-        shards.getMessage() + ": " + causes, shards.status(), shards);
+    // Same type, shard failures and cause, so every status and error-type rule that looks at a
+    // failed search (a codegen failure is a 500) still applies; only the message gains the reasons.
+    return new SearchPhaseExecutionException(
+        shards.getPhaseName(),
+        shards.getMessage() + ": " + causes,
+        shards.getCause(),
+        shards.shardFailures());
   }
 
   /**
