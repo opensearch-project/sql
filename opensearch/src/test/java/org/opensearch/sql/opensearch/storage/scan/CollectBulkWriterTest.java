@@ -85,7 +85,7 @@ class CollectBulkWriterTest {
         c, "dest", List.of("host", "n"), List.of(VARCHAR, BIGINT), idFields, batch);
   }
 
-  /** Would have caught T1/T5/T6/T10: every non-429 item failure was swallowed (HTTP 200). */
+  /** Regression: every non-429 item failure was swallowed (HTTP 200). */
   @Test
   void anyFailedItemFailsTheQueryWithCountsAndFirstReason() {
     CollectBulkWriter w =
@@ -105,8 +105,8 @@ class CollectBulkWriterTest {
   }
 
   /**
-   * Would have caught review bug B: a null id after earlier batches were written failed the query
-   * without saying how much had been written.
+   * Regression: a null id after earlier batches were written failed the query without saying how
+   * much had been written.
    */
   @Test
   void nullIdInALaterBatchReportsRowsWritten() {
@@ -119,12 +119,12 @@ class CollectBulkWriterTest {
     assertEquals(RestStatus.BAD_REQUEST, e.status());
     assertTrue(e.getMessage().contains("rows_written=4"), e.getMessage());
     assertTrue(e.getMessage().contains("all null"), e.getMessage());
-    // N1: an unsupported input fails the query; it is not a rejected row, so no rows_failed.
+    // An unsupported input fails the query; it is not a rejected row, so no rows_failed.
     assertTrue(e.getMessage().startsWith("collect does not support rows whose id"), e.getMessage());
     assertFalse(e.getMessage().contains("rows_failed"), e.getMessage());
   }
 
-  /** Would have caught T13: a user with no write grant on dest got HTTP 200 and 0 rows. */
+  /** Regression: a user with no write grant on dest got HTTP 200 and 0 rows. */
   @Test
   void securityItemFailureSurfacesAs403() {
     CollectBulkWriter w =
@@ -182,7 +182,7 @@ class CollectBulkWriterTest {
     assertEquals(List.of(2, 2, 1), seen.stream().map(BulkRequest::numberOfActions).toList());
   }
 
-  /** Would have caught T2/T9/T12: random _id made every re-run or retry append duplicates. */
+  /** Regression: random _id made every re-run or retry append duplicates. */
   @Test
   void idOptionUsesDeterministicIdAndIndexOpType() {
     CollectBulkWriter w = writer(client(i -> null), List.of("host"), 100);
@@ -205,7 +205,7 @@ class CollectBulkWriterTest {
     assertNull(((IndexRequest) seen.get(0).requests().get(0)).id());
   }
 
-  /** Would have caught review bug 6: rows whose id fields are all null collapsed into one _id. */
+  /** Regression: rows whose id fields are all null collapsed into one _id. */
   @Test
   void rowWithAllNullIdFieldsFailsLoudly() {
     CollectBulkWriter w = writer(client(i -> null), List.of("host"), 100);
@@ -223,7 +223,7 @@ class CollectBulkWriterTest {
     assertEquals(1, w.finish().rowsWritten());
   }
 
-  /** Would have caught review bug 10: unbounded (about 13 s per batch) sleeping on the worker. */
+  /** Regression: unbounded sleeping on the worker (about 13 s per batch). */
   @Test
   void retryBackoffTotalIsBounded() {
     List<Long> slept = new ArrayList<>();
@@ -239,10 +239,7 @@ class CollectBulkWriterTest {
         slept.toString());
   }
 
-  /**
-   * Round 2 bug 7 (and bug 11, the REST client had no such retry): a whole-request rejection is
-   * retried by the writer, from the same budget as rejected items.
-   */
+  /** A whole-request rejection is retried by the writer, from the same budget as rejected items. */
   @Test
   void wholeRequestRejectionIsRetriedThenSucceeds() {
     List<Long> slept = new ArrayList<>();
@@ -258,7 +255,7 @@ class CollectBulkWriterTest {
     assertEquals(2, slept.size());
   }
 
-  /** Round 2 bug 7: item and whole-request retries nested, about 44 s of sleep per batch. */
+  /** Regression: item and whole-request retries nested, about 44 s of sleep per batch. */
   @Test
   void itemAndWholeRequestRetriesShareOneBudget() {
     List<Long> slept = new ArrayList<>();
@@ -451,7 +448,7 @@ class CollectBulkWriterTest {
     assertEquals(DocWriteRequest.OpType.INDEX, resent.opType());
   }
 
-  /** Would have caught review bug 11: with SCALAR row format the row is the single value. */
+  /** With SCALAR row format the row is the single value. */
   @Test
   void scalarRowFormatTreatsObjectArrayAsTheColumnValue() {
     RelDataType row =

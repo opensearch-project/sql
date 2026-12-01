@@ -933,7 +933,7 @@ class OpenSearchNodeClientTest {
   }
 
   /**
-   * Round 2 bug 7: the client retried whole-request rejections inside each of the writer's item
+   * Regression: the client retried whole-request rejections inside each of the writer's item
    * retries (nested budgets). The writer now owns every retry; the client surfaces the rejection.
    */
   @Test

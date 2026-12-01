@@ -278,9 +278,7 @@ class OpenSearchExecutionEngineTest {
     assertTrue(plan.hasClosed);
   }
 
-  /**
-   * Would have caught the collect error body: "java.sql.SQLException: ..." and RuntimeException.
-   */
+  /** Regression: the collect error body read "java.sql.SQLException: ..." and RuntimeException. */
   @Test
   void execution_failure_surfaces_opensearch_status_exception_from_the_sql_exception_chain() {
     OpenSearchStatusException cause =
@@ -290,7 +288,7 @@ class OpenSearchExecutionEngineTest {
     assertSame(cause, OpenSearchExecutionEngine.executionFailure(sql));
   }
 
-  /** Would have caught review bug C: a whole-request 429 still read "java.sql.SQLException". */
+  /** Regression: a whole-request 429 still read "java.sql.SQLException". */
   @Test
   void execution_failure_surfaces_rejected_execution_and_cluster_blocks() {
     RuntimeException rejected =
@@ -310,8 +308,8 @@ class OpenSearchExecutionEngineTest {
   }
 
   /**
-   * Round 2 bug 9 and N2: every OpenSearch exception keeps its own type and status, as core returns
-   * it for a plain request (a destination deleted mid-write gave the SQLException prefix).
+   * Every OpenSearch exception keeps its own type and status, as core returns it for a plain
+   * request (a destination deleted mid-write gave the SQLException prefix).
    */
   @Test
   void execution_failure_surfaces_any_opensearch_exception() {

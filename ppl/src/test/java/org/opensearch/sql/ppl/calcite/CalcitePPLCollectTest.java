@@ -137,7 +137,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
         ((LogicalCollectSink) root.copy(root.getTraitSet(), root.getInputs())).getFieldNames());
   }
 
-  /** Round 2 bug 1: after stats, a rename plus a reordering fields wrote the source names. */
+  /** Regression: after stats, a rename plus a reordering fields wrote the source names. */
   @Test
   public void testCollectKeepsRenameWhenFieldsReordersStatsOutput() {
     for (String tail :
@@ -156,7 +156,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     }
   }
 
-  /** Round 2 bug 4: `testmode=t` parsed as an id option, so a requested dry run wrote. */
+  /** Regression: `testmode=t` parsed as an id option, so a requested dry run wrote. */
   @Test
   public void testCollectNonBooleanTestmodeRefused() {
     for (String value : List.of("t", "yes", "ENAME", "`true`")) {
@@ -165,7 +165,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     }
   }
 
-  /** Round 2 bug 10: id names are parsed like other field names, so backquoted parts resolve. */
+  /** Id names are parsed like other field names, so backquoted parts resolve. */
   @Test
   public void testCollectBackquotedIdFieldResolves() {
     LogicalCollectSink root =
@@ -176,7 +176,7 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
     assertEquals(List.of("ENAME.x", "JOB"), root.getIdFields());
   }
 
-  /** Round 2 bug 9: `_tasks` failed with a 500 reading its mapping; refuse `_` names up front. */
+  /** Regression: `_tasks` failed with a 500 reading its mapping; refuse `_` names up front. */
   @Test
   public void testCollectUnderscoreDestinationRefused() {
     for (String dest : List.of("_tasks", "`_x`")) {
@@ -195,13 +195,13 @@ public class CalcitePPLCollectTest extends CalcitePPLAbstractTest {
         SyntaxCheckException.class, () -> getRelNode("source=EMP | collect index=DEST marker='m'"));
   }
 
-  /** Would have caught T7: `collect | head 2` wrote the whole input but returned 2 rows. */
+  /** Regression: `collect | head 2` wrote the whole input but returned 2 rows. */
   @Test
   public void testCollectNotLastRefused() {
     assertSyntaxError("source=EMP | collect index=DEST | head 2", "last command");
   }
 
-  /** Would have caught T7: collect inside append [...] wrote silently. */
+  /** Regression: collect inside append [...] wrote silently. */
   @Test
   public void testCollectInSubsearchRefused() {
     assertThrows(

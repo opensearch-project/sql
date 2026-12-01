@@ -46,7 +46,7 @@ class CollectDocsTest {
     XContentFactory.jsonBuilder().map(doc).close();
   }
 
-  /** Would have caught T3 (ip): HTTP 500 "cannot write xcontent ... ExprIpValue". */
+  /** Regression: ip failed with HTTP 500 "cannot write xcontent ... ExprIpValue". */
   @Test
   void ipValueIsWrittenAsString() throws Exception {
     Map<String, Object> d = doc("ip", TF.createUDT(ExprUDT.EXPR_IP), new ExprIpValue("10.0.0.1"));
@@ -54,7 +54,7 @@ class CollectDocsTest {
     assertSerializable(d);
   }
 
-  /** Would have caught T3 (geo_point): HTTP 500 "cannot write xcontent ... jts Point". */
+  /** Regression: geo_point failed with HTTP 500 "cannot write xcontent ... jts Point". */
   @Test
   void geoPointIsWrittenAsLatLonObject() throws Exception {
     var point = new GeometryFactory().createPoint(new Coordinate(-122.4, 37.7)); // x=lon, y=lat
@@ -105,7 +105,7 @@ class CollectDocsTest {
     assertSerializable(d);
   }
 
-  /** Would have caught T1: 'yyyy-MM-dd HH:mm:ss' is rejected by a default date mapping. */
+  /** A default date mapping rejects 'yyyy-MM-dd HH:mm:ss', so timestamps are ISO. */
   @Test
   void timestampIsWrittenAsIso8601Utc() {
     RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
@@ -114,7 +114,7 @@ class CollectDocsTest {
         "2026-11-23T10:00:00.123456Z", doc("ts", ts, "2026-11-23 10:00:00.123456").get("ts"));
   }
 
-  /** Would have caught T4: an all-null row was indexed as an empty document. */
+  /** Regression: an all-null row was indexed as an empty document. */
   @Test
   void allNullRowProducesNoDocument() {
     assertNull(
@@ -130,7 +130,7 @@ class CollectDocsTest {
     assertEquals(Map.of("a", 1L), d);
   }
 
-  /** Round 2 bug 10: the writer and analysis used different metadata maps (_uid was written). */
+  /** Regression: the writer and analysis used different metadata maps (_uid was written). */
   @Test
   void uidMetadataFieldIsNotWritten() {
     Map<String, Object> d =
@@ -165,9 +165,7 @@ class CollectDocsTest {
     assertEquals(CollectDocs.documentId(List.of(1)), CollectDocs.documentId(List.of(1L)));
   }
 
-  /**
-   * Would have caught review bug 2: a struct column and its flattened dotted columns both written.
-   */
+  /** Regression: a struct column and its flattened dotted columns were both written. */
   @Test
   void structColumnIsNotAlsoWrittenAsDottedKeys() {
     Map<String, Object> d =
@@ -188,7 +186,7 @@ class CollectDocsTest {
   }
 
   /**
-   * Round 2 bug 2: a computed dotted column next to its parent was dropped. It is written into the
+   * Regression: a computed dotted column next to its parent was dropped. It is written into the
    * parent object, replacing the parent's own member; a flattened copy is not written.
    */
   @Test
@@ -204,7 +202,7 @@ class CollectDocsTest {
     assertEquals(Map.of("b", "v", "n", 2L, "w", "EXTRA"), d.get("o"));
   }
 
-  /** Round 2 bug 2: a dotted column under a scalar column is written as given, not dropped. */
+  /** Regression: a dotted column under a scalar column is written as given, not dropped. */
   @Test
   void dottedColumnUnderScalarParentIsWrittenAsGiven() {
     Map<String, Object> d =
@@ -217,7 +215,7 @@ class CollectDocsTest {
     assertEquals(Map.of("host", "h1", "host.sub", "s"), d);
   }
 
-  /** Round 2 bug 3: after rename h as k, the flattened h.* columns were written next to k. */
+  /** Regression: after rename h as k, the flattened h.* columns were written next to k. */
   @Test
   void flattenedColumnOfRenamedStructIsNotWritten() {
     Map<String, Object> d =
@@ -230,7 +228,7 @@ class CollectDocsTest {
     assertEquals(Map.of("k", Map.of("ts", "x")), d);
   }
 
-  /** Round 2 bug 5: a multi-valued date field keeps its scalar type; its values were not ISO. */
+  /** Regression: a multi-valued date field keeps its scalar type; its values were not ISO. */
   @Test
   void multiValuedTimestampIsWrittenAsIso8601Utc() {
     RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
@@ -276,7 +274,7 @@ class CollectDocsTest {
     assertEquals(strings, types.get(2));
   }
 
-  /** Would have caught review bug 3: a timestamp nested in a struct was not converted to ISO. */
+  /** Regression: a timestamp nested in a struct was not converted to ISO. */
   @Test
   void timestampNestedInStructIsWrittenAsIso8601Utc() {
     RelDataType ts = TF.createUDT(ExprUDT.EXPR_TIMESTAMP);
@@ -295,9 +293,8 @@ class CollectDocsTest {
   }
 
   /**
-   * Would have caught review bug A: {@code fields h | collect} has one STRUCT column and no dotted
-   * column, so the member types must come from elsewhere; the timestamp was written as {@code
-   * yyyy-MM-dd HH:mm:ss}.
+   * {@code fields h | collect} has one STRUCT column and no dotted column, so the member types must
+   * come from elsewhere; the timestamp was written as {@code yyyy-MM-dd HH:mm:ss}.
    */
   @Test
   void singleStructColumnTimestampUsesMemberTypes() {
@@ -337,7 +334,7 @@ class CollectDocsTest {
     assertEquals(List.of(Map.of("ts", "2026-11-23T10:00:00Z")), d.get("n"));
   }
 
-  /** Would have caught review bug 5: intervals were written as bare numbers (unit lost). */
+  /** Regression: intervals were written as bare numbers (unit lost). */
   @Test
   void dayTimeIntervalIsWrittenAsIso8601Duration() {
     RelDataType t =
@@ -357,7 +354,7 @@ class CollectDocsTest {
     assertEquals("P14M", doc("i", t, 14L).get("i"));
   }
 
-  /** Would have caught review bug 11: a ROW value in a single-column scalar row read as the row. */
+  /** Regression: a ROW value in a single-column scalar row read as the row. */
   @Test
   void rowValueIsNotMistakenForTheWholeRowWhenFormatIsScalar() {
     RelDataType row = TF.builder().add("a", VARCHAR).add("b", BIGINT).build();

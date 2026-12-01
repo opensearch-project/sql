@@ -50,7 +50,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     return hits.getJSONObject(0).getJSONObject("_source");
   }
 
-  /** Review bug 2: an object field is written once, as the object, not also as dotted keys. */
+  /** An object field is written once, as the object, not also as dotted keys. */
   @Test
   public void testObjectFieldIsWrittenOnceAndNestedTimestampIsIso() throws IOException {
     String mapping =
@@ -72,7 +72,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
   }
 
   /**
-   * Review bug A: projecting the object alone ({@code fields h}) left no dotted column carrying the
+   * Regression: projecting the object alone ({@code fields h}) left no dotted column carrying the
    * timestamp's type, so it was written as {@code yyyy-MM-dd HH:mm:ss} and a date destination
    * answered 400.
    */
@@ -92,7 +92,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("2023-11-14T22:13:20Z", h.getString("ts"));
   }
 
-  /** Review bug 2: copying an index with a nested field works. */
+  /** Copying an index with a nested field works. */
   @Test
   public void testNestedFieldCanBeCopied() throws IOException {
     String mapping =
@@ -108,7 +108,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("x", n.getString("a"));
   }
 
-  /** Review bug 5: intervals carry their unit. */
+  /** Intervals carry their unit. */
   @Test
   public void testIntervalsAreWrittenAsIsoDurations() throws IOException {
     put("/collect_t_iv_src/_doc/1?refresh=true", "{\"a\":1}");
@@ -124,7 +124,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("P1M", src.getString("y"));
   }
 
-  /** Review bug 6: rows whose id field is null fail the query instead of collapsing. */
+  /** Rows whose id field is null fail the query instead of collapsing. */
   @Test
   public void testAllNullIdFailsLoudly() throws IOException {
     put("/collect_t_id_src", MAP_AB);
@@ -144,7 +144,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertTrue(e.getMessage(), e.getMessage().contains("are all null"));
   }
 
-  /** Review bug 11: a single-column input whose value is a struct is written as that column. */
+  /** A single-column input whose value is a struct is written as that column. */
   @Test
   public void testSingleStructColumnIsWrittenAsTheColumn() throws IOException {
     String mapping =
@@ -163,7 +163,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
       "{\"mappings\":{\"properties\":{\"o\":{\"properties\":{\"a\":{\"type\":\"keyword\"},"
           + "\"b\":{\"type\":\"integer\"}}}}}}";
 
-  /** Round 2 bug 1: after stats, rename + a reordering fields wrote the source names. */
+  /** Regression: after stats, rename + a reordering fields wrote the source names. */
   @Test
   public void testRenameThenReorderAfterStatsWritesNewNames() throws IOException {
     put("/collect_t_rn_src", MAP_AB);
@@ -180,7 +180,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals(1, src.getInt("c"));
   }
 
-  /** Round 2 bug 2: a computed dotted column next to its object was silently dropped. */
+  /** Regression: a computed dotted column next to its object was silently dropped. */
   @Test
   public void testComputedMemberIsWrittenIntoTheObject() throws IOException {
     put("/collect_t_mem_src", MAP_OBJ);
@@ -195,7 +195,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("EXTRA", o.getString("w"));
   }
 
-  /** Round 2 bug 3: after rename o as k, the old o.* columns were written next to k. */
+  /** Regression: after rename o as k, the old o.* columns were written next to k. */
   @Test
   public void testRenamedObjectIsWrittenOnce() throws IOException {
     put("/collect_t_ren_src", MAP_OBJ);
@@ -210,7 +210,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("x", src.getJSONObject("k").getString("a"));
   }
 
-  /** Round 2 bug 5: the values of a multi-valued date field were not written as ISO. */
+  /** Regression: the values of a multi-valued date field were not written as ISO. */
   @Test
   public void testMultiValuedDateIsIso() throws IOException {
     String mapping = "{\"mappings\":{\"properties\":{\"t\":{\"type\":\"date\"}}}}";
@@ -225,7 +225,7 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
     assertEquals("2026-11-24T10:00:00Z", t.getString(1));
   }
 
-  /** N3: a struct computed from source structs (coalesce) writes its timestamps as ISO. */
+  /** A struct computed from source structs (coalesce) writes its timestamps as ISO. */
   @Test
   public void testComputedStructTimestampIsIso() throws IOException {
     put(

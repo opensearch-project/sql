@@ -91,7 +91,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(3L, count("collect_dest_small"));
   }
 
-  /** Would have caught T2: a second run doubled the destination (16 then 32). */
+  /** Regression: a second run doubled the destination (16 then 32). */
   @Test
   public void testCollectWithIdIsIdempotentOnRerun() throws IOException {
     seed("collect_src_rerun");
@@ -107,7 +107,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
         "re-running the same collect must not change _count", first, count("collect_dest_rerun"));
   }
 
-  /** Would have caught T5: rows rejected by the dest mapping returned HTTP 200. */
+  /** Regression: rows rejected by the dest mapping returned HTTP 200. */
   @Test
   public void testCollectFailsWhenDestinationRejectsRows() throws IOException {
     seed("collect_src_reject");
@@ -121,13 +121,13 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   }
 
   /**
-   * Would have caught T6 (200 with 0 written) and review bug D (testmode passed for a write-blocked
-   * destination): both the write and the dry run are refused at analysis, with 403 and no write.
+   * A write-blocked destination: both the write and the dry run are refused at analysis, with 403
+   * and no write.
    */
   @Test
   public void testCollectFailsOnWriteBlockedDestination() throws IOException {
     seed("collect_src_block");
-    // N2: the same status, type and message as a plain index request against the block.
+    // The same status, type and message as a plain index request against the block.
     String[][] blocks = {
       {"index.blocks.write", "403", "FORBIDDEN/8/index write (api)"},
       {"index.blocks.read_only", "403", "FORBIDDEN/5/index read-only (api)"},
@@ -156,8 +156,8 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   }
 
   /**
-   * Round 2 bug 8: behind a rollover alias, an old write-blocked generation made collect fail with
-   * 403 although the write goes only to the alias's write index.
+   * Regression: behind a rollover alias, an old write-blocked generation made collect fail with 403
+   * although the write goes only to the alias's write index.
    */
   @Test
   public void testCollectChecksOnlyTheWriteIndexOfAnAlias() throws IOException {
@@ -185,7 +185,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     }
   }
 
-  /** Would have caught T1: timestamps were written as 'yyyy-MM-dd HH:mm:ss'. */
+  /** Regression: timestamps were written as 'yyyy-MM-dd HH:mm:ss'. */
   @Test
   public void testCollectTimestampIntoDateDestination() throws IOException {
     createIndex("collect_src_ts", "{\"mappings\":{\"properties\":{\"ts\":{\"type\":\"date\"}}}}");
@@ -198,7 +198,7 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
     assertEquals(1L, count("collect_dest_ts"));
   }
 
-  /** Would have caught T3: ip and geo_point columns failed with HTTP 500. */
+  /** Regression: ip and geo_point columns failed with HTTP 500. */
   @Test
   public void testCollectIpAndGeoPoint() throws IOException {
     String mapping =
@@ -476,8 +476,8 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   }
 
   /**
-   * Review bug B: a null id after earlier batches (1000 rows each) fails the query, and the error
-   * says how many rows were written before it.
+   * A null id after earlier batches (1000 rows each) fails the query, and the error says how many
+   * rows were written before it.
    */
   @Test
   public void testCollectNullIdInALaterBatchReportsRowsWritten() throws IOException {
