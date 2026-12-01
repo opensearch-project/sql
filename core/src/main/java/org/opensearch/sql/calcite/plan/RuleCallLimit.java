@@ -145,8 +145,8 @@ public final class RuleCallLimit {
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final CancelFlag cancelFlag = new CancelFlag(cancelled);
     private final Listener listener = new Listener();
-    private long ruleCalls = 0;
-    private boolean exceeded = false;
+    private volatile long ruleCalls = 0;
+    private volatile boolean exceeded = false;
 
     private Scope(Budget budget) {
       this.budget = budget;

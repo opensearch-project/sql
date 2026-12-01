@@ -126,12 +126,10 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               // Script plans do their real work on this thread, so account it to the query here.
               accounting = ThreadResourceAccounting.enter(cancellableTask);
               task.run();
-            } catch (VirtualMachineError e) {
-              // Fast-fail on OOM and the like, as QueryService does.
-              throw e;
-            } catch (Throwable t) {
-              // Generated query code can throw an Error (e.g. ExceptionInInitializerError when a
-              // constant fails to fold). Left uncaught on this pool, OpenSearch exits the node.
+            } catch (ExceptionInInitializerError | Exception t) {
+              // Generated query code can throw ExceptionInInitializerError when a constant fails
+              // to fold. Left uncaught on this pool, OpenSearch exits the node. Other Errors (VM
+              // errors, linkage errors, ...) still propagate to the uncaught-exception handler.
               Exception e = asException(t);
               Exception failure = e;
               if (OpenSearchQueryManager.timedOut(cancellableTask, deadlineExpired)) {
