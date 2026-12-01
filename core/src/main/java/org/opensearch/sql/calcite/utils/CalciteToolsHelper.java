@@ -106,6 +106,7 @@ import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesFactory;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesRules;
 import org.opensearch.sql.calcite.plan.metadata.OpenSearchRelMetadataProvider;
+import org.opensearch.sql.calcite.plan.rule.CollectSinkOverEmptyRule;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRules;
 import org.opensearch.sql.calcite.plan.rule.PPLSimplifyDedupRule;
 import org.opensearch.sql.calcite.profile.PlanProfileBuilder;
@@ -279,6 +280,8 @@ public class CalciteToolsHelper {
         @Nullable RelOptCostFactory costFactory) {
       RelOptPlanner planner = super.createPlanner(prepareContext, externalContext, costFactory);
       EmptyValuesRules.register(planner);
+      // Registered here, not by the index scan: an input folded to empty has no scan left.
+      planner.addRule(CollectSinkOverEmptyRule.INSTANCE);
       return planner;
     }
 

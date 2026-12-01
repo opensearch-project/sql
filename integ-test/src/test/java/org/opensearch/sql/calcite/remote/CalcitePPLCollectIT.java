@@ -512,14 +512,31 @@ public class CalcitePPLCollectIT extends PPLIntegTestCase {
   public void testCollectOverEmptyInputWritesNothing() throws IOException {
     seed("collect_src_empty");
     createIndex("collect_dest_empty", MAPPING);
+    String[] chains = {
+      "",
+      "eval x = 1",
+      "sort id",
+      "head 5",
+      "dedup id",
+      "where id > 1",
+      "stats count() by name",
+      "fields id",
+      "rename id as k",
+      "eval x = 1 | sort - x | head 2 | fields x"
+    };
     for (String stage : new String[] {"head 0", "where 1=0", "where id > 1000"}) {
-      JSONObject result =
-          executeQuery(
-              "source=collect_src_empty | fields id | "
-                  + stage
-                  + " | collect index=collect_dest_empty");
-      assertEquals(stage, 0L, rowsWritten(result));
-      assertEquals(stage, 0L, result.getJSONArray("datarows").getJSONArray(0).getLong(1));
+      for (String chain : chains) {
+        String q =
+            "source=collect_src_empty | fields id, name | "
+                + stage
+                + (chain.isEmpty() ? "" : " | " + chain)
+                + " | collect index=collect_dest_empty";
+        JSONObject result = executeQuery(q);
+        assertEquals(q, 0L, rowsWritten(result));
+        assertEquals(q, 0L, result.getJSONArray("datarows").getJSONArray(0).getLong(1));
+        // the empty result has the same schema as a normal write: bigint counts
+        assertEquals(q, "bigint", result.getJSONArray("schema").getJSONObject(0).getString("type"));
+      }
     }
     assertEquals(0L, count("collect_dest_empty"));
   }
