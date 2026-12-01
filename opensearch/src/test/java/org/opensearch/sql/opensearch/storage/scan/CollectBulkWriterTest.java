@@ -463,4 +463,97 @@ class CollectBulkWriterTest {
         java.util.Map.of("r", java.util.Map.of("a", "x", "b", 2)),
         ((IndexRequest) seen.get(0).requests().get(0)).sourceAsMap());
   }
+
+  /** An input that yields {@code n} rows, then throws {@code failure}. */
+  private static org.apache.calcite.linq4j.Enumerator<Object[]> failingAfter(
+      int n, RuntimeException failure) {
+    return new org.apache.calcite.linq4j.Enumerator<>() {
+      int i = 0;
+
+      @Override
+      public Object[] current() {
+        return new Object[] {"h" + i, (long) i};
+      }
+
+      @Override
+      public boolean moveNext() {
+        if (i >= n) {
+          if (failure == null) {
+            return false;
+          }
+          throw failure;
+        }
+        i++;
+        return true;
+      }
+
+      @Override
+      public void reset() {}
+
+      @Override
+      public void close() {}
+    };
+  }
+
+  /** A memory-limit trip mid-write keeps its type (so its status) and says how many rows landed. */
+  @Test
+  void memoryLimitTripMidWriteReportsRowsWritten() {
+    CollectBulkWriter w = writer(client(i -> null), List.of(), 1000);
+    org.opensearch.sql.exception.NonFallbackCalciteException e =
+        assertThrows(
+            org.opensearch.sql.exception.NonFallbackCalciteException.class,
+            () ->
+                EnumerableCollectSink.writeRows(
+                    failingAfter(
+                        2500,
+                        new org.opensearch.sql.exception.NonFallbackCalciteException(
+                            "Insufficient resources to continue processing query")),
+                    w));
+    assertTrue(e.getMessage().contains("rows_written=2000"), e.getMessage());
+    assertTrue(e.getMessage().startsWith("Insufficient resources"), e.getMessage());
+  }
+
+  /** A whole-request failure after earlier batches keeps its status and reports the rows. */
+  @Test
+  void wholeRequestFailureAfterEarlierBatchesReportsRowsWritten() {
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    when(c.bulk(any()))
+        .thenAnswer(
+            inv -> {
+              BulkRequest r = inv.getArgument(0);
+              BulkItemResponse[] items = new BulkItemResponse[r.numberOfActions()];
+              for (int i = 0; i < items.length; i++) {
+                items[i] =
+                    new BulkItemResponse(
+                        i,
+                        DocWriteRequest.OpType.INDEX,
+                        new IndexResponse(new ShardId("dest", "_na_", 0), "id" + i, 1, 1, 1, true));
+              }
+              return new BulkResponse(items, 1);
+            })
+        .thenThrow(new ClusterBlockException(Set.of(IndexMetadata.INDEX_WRITE_BLOCK)));
+    CollectBulkWriter w = writer(c, List.of(), 1000);
+    org.opensearch.OpenSearchStatusException e =
+        assertThrows(
+            org.opensearch.OpenSearchStatusException.class,
+            () -> EnumerableCollectSink.writeRows(failingAfter(5000, null), w));
+    assertTrue(e.getMessage().contains("rows_written=1000"), e.getMessage());
+    assertEquals(RestStatus.FORBIDDEN, e.status());
+  }
+
+  /** A cancel during the final flush reports the rows too. */
+  @Test
+  void cancelDuringTheFinalFlushReportsRowsWritten() {
+    OpenSearchClient c = mock(OpenSearchClient.class);
+    when(c.bulk(any()))
+        .thenThrow(
+            new RuntimeException(
+                new org.opensearch.core.tasks.TaskCancelledException("The task is cancelled.")));
+    CollectBulkWriter w = writer(c, List.of(), 1000);
+    org.opensearch.core.tasks.TaskCancelledException e =
+        assertThrows(
+            org.opensearch.core.tasks.TaskCancelledException.class,
+            () -> EnumerableCollectSink.writeRows(failingAfter(10, null), w));
+    assertTrue(e.getMessage().contains("rows_written=0"), e.getMessage());
+  }
 }

@@ -187,6 +187,8 @@ final class CollectBulkWriter {
           pending = again;
           continue;
         }
+        // Items an earlier retry round wrote count too.
+        written += okInBatch;
         throw e;
       }
       BulkRequest retry = new BulkRequest();

@@ -32,8 +32,12 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.ExceptionsHelper;
+import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.sql.calcite.plan.rel.LogicalCollectSink;
+import org.opensearch.sql.exception.NonFallbackCalciteException;
 import org.opensearch.sql.opensearch.storage.OpenSearchIndex;
 
 /**
@@ -165,24 +169,38 @@ public class EnumerableCollectSink extends SingleRel implements EnumerableRel {
   }
 
   /**
-   * Writes every row. A cancelled query stops reading its input with a {@link
-   * TaskCancelledException}; it is raised again with the count of rows already written, as any
-   * other failure part-way through a write reports it. Rows not yet sent are not written.
+   * Writes every row and flushes the last batch. Any failure part-way through says how many rows
+   * were already written, which stay in the destination; a failure that already says so (a failed
+   * bulk item) is left as it is. A cancelled query stops reading its input with a {@link
+   * TaskCancelledException}, raised again with the count. Rows not yet sent are not written.
    */
   static CollectBulkWriter.Result writeRows(Enumerator<?> rows, CollectBulkWriter writer) {
     try {
       while (rows.moveNext()) {
         writer.add(rows.current());
       }
+      return writer.finish();
     } catch (RuntimeException e) {
+      String message = e.getMessage();
+      if (message != null && message.contains("rows_written=")) {
+        throw e;
+      }
+      String suffix =
+          " collect stopped after rows_written="
+              + writer.rowsWritten()
+              + "; those rows stay in the destination.";
       if (ExceptionsHelper.unwrap(e, TaskCancelledException.class) != null) {
-        throw new TaskCancelledException(
-            "The task is cancelled. collect stopped after rows_written="
-                + writer.rowsWritten()
-                + "; those rows stay in the destination.");
+        throw new TaskCancelledException("The task is cancelled." + suffix);
+      }
+      if (e instanceof NonFallbackCalciteException) {
+        // A resource-monitor trip: same type, so it keeps its status.
+        throw new NonFallbackCalciteException(message + suffix, e);
+      }
+      if (e instanceof OpenSearchException || e instanceof OpenSearchRejectedExecutionException) {
+        // A whole-request failure: the same status (and message), with the count added.
+        throw new OpenSearchStatusException(message + suffix, ExceptionsHelper.status(e), e);
       }
       throw e;
     }
-    return writer.finish();
   }
 }
