@@ -51,9 +51,11 @@ public class ArrayFunctionImpl extends ImplementorUDF {
             SqlLibraryOperators.ARRAY.getReturnTypeInference().inferReturnType(sqlOperatorBinding);
         RelDataType innerType = originalType.getComponentType();
         // Calcite takes the element type from leastRestrictive, which keeps an OpenSearch UDT
-        // (timestamp, date, ip...) only for two or more operands; keep it for one too.
+        // (timestamp, date, ip...) only for two or more operands; keep it for one too (also an
+        // array of them).
         if (sqlOperatorBinding.getOperandCount() == 1
-            && sqlOperatorBinding.getOperandType(0) instanceof AbstractExprRelDataType<?>) {
+            && (sqlOperatorBinding.getOperandType(0) instanceof AbstractExprRelDataType<?>
+                || sqlOperatorBinding.getOperandType(0).getSqlTypeName() == SqlTypeName.ARRAY)) {
           innerType = sqlOperatorBinding.getOperandType(0);
         }
         // Default empty/unknown element type to VARCHAR — see PR description for why.

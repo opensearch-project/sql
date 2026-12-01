@@ -275,4 +275,18 @@ public class CalcitePPLCollectTypesIT extends PPLIntegTestCase {
         "source=collect_t_dl_src | eval l = array(ts) | fields l | collect index=collect_t_dl_dyn");
     assertEquals("2026-11-23T10:00:00Z", source("collect_t_dl_dyn").getJSONArray("l").getString(0));
   }
+
+  /** array(array(ts)) is written as ISO timestamps too, into a date field and an unmapped one. */
+  @Test
+  public void testNestedArrayTimestampsAreIso() throws IOException {
+    put("/collect_t_na_src", "{\"mappings\":{\"properties\":{\"ts\":{\"type\":\"date\"}}}}");
+    put("/collect_t_na_src/_doc/1?refresh=true", "{\"ts\":\"2026-11-23T10:00:00Z\"}");
+    put("/collect_t_na_dst", "{}");
+    executeQuery(
+        "source=collect_t_na_src | eval x = array(array(ts)) | fields x | collect"
+            + " index=collect_t_na_dst");
+    assertEquals(
+        "2026-11-23T10:00:00Z",
+        source("collect_t_na_dst").getJSONArray("x").getJSONArray(0).getString(0));
+  }
 }

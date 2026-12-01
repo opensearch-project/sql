@@ -403,6 +403,24 @@ public class ArrayFunctionImplTest {
     }
   }
 
+  /** array(array(ts)) keeps the timestamp type inside the inner array. */
+  @Test
+  public void testSingleArrayOperandKeepsItsElementUdt() {
+    OpenSearchTypeFactory tf = OpenSearchTypeFactory.TYPE_FACTORY;
+    RelDataType ts = tf.createUDT(OpenSearchTypeFactory.ExprUDT.EXPR_TIMESTAMP);
+    RelDataType inner = tf.createArrayType(ts, -1);
+    RelDataType outer =
+        new ArrayFunctionImpl()
+            .getReturnTypeInference()
+            .inferReturnType(
+                new ExplicitOperatorBinding(tf, SqlLibraryOperators.ARRAY, List.of(inner)));
+    RelDataType component = outer.getComponentType().getComponentType();
+    assertTrue(
+        component instanceof AbstractExprRelDataType<?> udt
+            && udt.getUdt() == OpenSearchTypeFactory.ExprUDT.EXPR_TIMESTAMP,
+        String.valueOf(outer));
+  }
+
   private static RelDataTypeFactory newTypeFactory() {
     return new SqlTypeFactoryImpl(RelDataTypeSystem.DEFAULT);
   }
