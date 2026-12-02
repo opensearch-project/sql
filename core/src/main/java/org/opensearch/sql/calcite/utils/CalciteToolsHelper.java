@@ -112,6 +112,7 @@ import org.opensearch.sql.calcite.plan.rule.PPLSimplifyDedupRule;
 import org.opensearch.sql.calcite.profile.PlanProfileBuilder;
 import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
+import org.opensearch.sql.exception.NonFallbackErrors;
 import org.opensearch.sql.expression.function.PPLBuiltinOperators;
 import org.opensearch.sql.monitor.profile.MetricName;
 import org.opensearch.sql.monitor.profile.ProfileContext;
@@ -537,10 +538,11 @@ public class CalciteToolsHelper {
     /**
      * Rethrows a planning failure, reporting it as a rule call limit error when the query reached
      * the limit: under reject the limit itself failed the query, and under truncate the cheapest
-     * plan found by then may be incomplete.
+     * plan found by then may be incomplete. A failure that stops the query for its own reason, such
+     * as a deadline, a cancel or a planning budget, passes through with its type.
      */
-    private static <E extends Exception> E ruleCallLimitError(E e, RuleCallLimit.Scope ruleCalls) {
-      if (!ruleCalls.exceeded()) {
+    static <E extends Exception> E ruleCallLimitError(E e, RuleCallLimit.Scope ruleCalls) {
+      if (!ruleCalls.exceeded() || NonFallbackErrors.isNonFallback(e)) {
         return e;
       }
       Throwable cause = e;
