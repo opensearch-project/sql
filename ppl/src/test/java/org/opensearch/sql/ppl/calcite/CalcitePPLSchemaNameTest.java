@@ -71,4 +71,12 @@ public class CalcitePPLSchemaNameTest extends CalcitePPLAbstractTest {
         "ENAME",
         "z");
   }
+
+  /** #6019: identical aggregations under different aliases. */
+  @Test
+  public void testIdenticalAggregationsKeepAliases() {
+    assertNames("source=EMP | stats dc(SAL) as a1, dc(SAL) as a2 | fields a2", "a2");
+    assertNames("source=EMP | stats dc(SAL) as a1, dc(SAL) as a2 | stats max(a2) as m", "m");
+    assertNames("source=EMP | stats count() as c1, count() as c2 | fields c2", "c2");
+  }
 }

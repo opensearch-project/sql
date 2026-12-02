@@ -53,4 +53,15 @@ public class CalcitePPLSchemaNameIT extends PPLIntegTestCase {
     verifySchemaInOrder(result, schema("name", "string"), schema("r", "int"));
     verifyDataRows(result, rows("Jake", 70));
   }
+
+  /** #6019 */
+  @Test
+  public void testIdenticalAggregationsKeepAliases() throws IOException {
+    JSONObject result = query("stats dc(age) as a1, dc(age) as a2 | fields a2");
+    verifySchemaInOrder(result, schema("a2", "bigint"));
+    verifyDataRows(result, rows(4));
+    result = query("stats dc(age) as a1, dc(age) as a2 | stats max(a2) as m");
+    verifySchemaInOrder(result, schema("m", "bigint"));
+    verifyDataRows(result, rows(4));
+  }
 }
