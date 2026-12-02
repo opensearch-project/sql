@@ -1735,7 +1735,15 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     boolean hintNestedAgg = containsNestedAggregator(context.relBuilder, aggCallRefs);
     trimmedRefs.addAll(aggCallRefs);
     trimmedRefs.addAll(getAggCallFilterRefs(aggExprList, context));
-    context.relBuilder.project(trimmedRefs);
+    // An empty project over a global aggregate is folded by RelBuilder into a Values with one row
+    // and no columns, which Calcite's field trimmer then fails on (opensearch-project/sql#5984).
+    boolean emptyOverGlobalAggregate =
+        trimmedRefs.isEmpty()
+            && context.relBuilder.peek() instanceof org.apache.calcite.rel.core.Aggregate agg
+            && agg.getGroupCount() == 0;
+    if (!emptyOverGlobalAggregate) {
+      context.relBuilder.project(trimmedRefs);
+    }
 
     // Re-resolve all attributes based on adding trimmed Project.
     // Using re-resolving rather than Calcite Mapping (ref Calcite ProjectTableScanRule)
