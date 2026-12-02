@@ -59,6 +59,7 @@ import org.opensearch.sql.common.utils.QueryContext;
 import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.exception.NonFallbackCalciteException;
+import org.opensearch.sql.exception.NonFallbackErrors;
 import org.opensearch.sql.executor.analyze.AnalyzeRecommendationBuilder;
 import org.opensearch.sql.monitor.profile.MetricName;
 import org.opensearch.sql.monitor.profile.ProfileMetric;
@@ -256,7 +257,7 @@ public class QueryService {
                 },
                 QueryService.class);
           } catch (Throwable t) {
-            if (isCalciteFallbackAllowed(t) && !(t instanceof NonFallbackCalciteException)) {
+            if (isCalciteFallbackAllowed(t) && !NonFallbackErrors.isNonFallback(t)) {
               log.warn("Fallback to V2 query engine since got exception", t);
               executeWithLegacy(plan, queryType, listener, Optional.of(t));
             } else {
@@ -337,7 +338,7 @@ public class QueryService {
                 },
                 QueryService.class);
           } catch (Throwable t) {
-            if (isCalciteFallbackAllowed(t)) {
+            if (isCalciteFallbackAllowed(t) && !NonFallbackErrors.isNonFallback(t)) {
               log.warn("Fallback to V2 query engine since got exception", t);
               explainWithLegacy(plan, queryType, listener, mode, Optional.of(t));
             } else {
