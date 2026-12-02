@@ -77,6 +77,7 @@ import org.apache.calcite.rel.RelShuttle;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.hint.HintStrategyTable;
 import org.apache.calcite.rel.logical.LogicalTableScan;
+import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
@@ -285,6 +286,18 @@ public class CalciteToolsHelper {
       RelOptPlanner planner = super.createPlanner(prepareContext, context, costFactory);
       RuleCallLimit.attach(planner);
       EmptyValuesRules.register(planner);
+      // Expand distinct aggregates with joins, not GROUPING SETS. The GROUPING() call that the
+      // grouping-sets form adds breaks other rules (PPLAggGroupMergeRule drops the sets;
+      // AggregateReduceFunctionsRule re-types the call) or leaves no enumerable implementation
+      // (opensearch-project/sql#6016, #6023). The rule has to stay registered for
+      // the whole planning: removing it when a scan registers leaves aggregates that were already
+      // reduced with no implementation.
+      planner.removeRule(CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES);
+      planner.addRule(
+          CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES
+              .config
+              .withUsingGroupingSets(false)
+              .toRule());
       return planner;
     }
 
