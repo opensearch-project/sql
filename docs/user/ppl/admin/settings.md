@@ -534,6 +534,27 @@ Expected output:
 }
 ```
 
+## plugins.ppl.summaries.*
+
+### Version
+
+3.10
+
+### Description
+
+Dynamic cluster settings for the experimental [PPL summaries](summaries.md) feature.
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `plugins.ppl.summaries.enabled` | `true` | Turns the summaries API and runner on or off. While off, `GET` and list show `state: disabled`. |
+| `plugins.ppl.summaries.max_windows_per_run` | `12` | Most windows one run computes. At least 1. |
+| `plugins.ppl.summaries.max_concurrent_windows` | `4` | Most summary runs at once on a node; a run holds its slot for every window it writes. At least 1. |
+| `plugins.ppl.summaries.window_timeout` | `5m` | How long one window may run before it fails with `window_timeout`. At least `1ms`. |
+| `plugins.ppl.summaries.max_consecutive_failures` | `5` | Failed runs in a row before the summary stops itself. At least 1. |
+| `plugins.ppl.summaries.max_backfill_windows` | `1000` | Most windows a summary's `start_time` may be behind at create. At least 1. |
+
+See [Summaries](summaries.md#settings) for an example. It is not executed as part of the documentation tests because it needs a running summary.
+
 ## search.insights.top_queries.ppl.enabled
 
 ### Version
