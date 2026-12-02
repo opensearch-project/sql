@@ -20,6 +20,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.action.admin.cluster.node.tasks.cancel.CancelTasksRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.action.support.HandledTransportAction;
@@ -31,6 +32,7 @@ import org.opensearch.common.inject.Injector;
 import org.opensearch.common.inject.ModulesBuilder;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.utils.QueryContext;
@@ -95,6 +97,7 @@ public class TransportPPLQueryAction
     extends HandledTransportAction<ActionRequest, TransportPPLQueryResponse> {
 
   private static final Logger LOG = LogManager.getLogger(TransportPPLQueryAction.class);
+  private static final String ASYNC_CANCEL_REASON = "async PPL query cancelled";
 
   private final Injector injector;
 
@@ -363,7 +366,7 @@ public class TransportPPLQueryAction
     if (!(task instanceof CancellableTask cancellableTask)) {
       throw new IllegalArgumentException("Async PPL queries require a cancellable task");
     }
-    Runnable cancelExecution = () -> cancellableTask.cancel("async PPL query cancelled");
+    Runnable cancelExecution = () -> cancelWithSearches(cancellableTask);
     QueryProgressTracker progressTracker = QueryProgressTracker.attach(cancellableTask);
     QueryRunner runner =
         new PPLQueryRunner(
@@ -427,6 +430,36 @@ public class TransportPPLQueryAction
             }
           }
         });
+  }
+
+  /**
+   * Cancels the query and the searches it started (#6004). Marking the task stops the query from
+   * starting another search, but not one already running, such as an aggregation. The submit's
+   * transport task completed when the submit returned, so the task manager no longer tracks it and
+   * cannot cancel its children: they are cancelled by their parent task id instead.
+   */
+  private void cancelWithSearches(CancellableTask task) {
+    task.cancel(ASYNC_CANCEL_REASON);
+    CancelTasksRequest request = new CancelTasksRequest();
+    // Selects the tasks whose parent is this one, as `_tasks/_cancel?parent_task_id=` does.
+    request.setParentTaskId(new TaskId(clientRef.getLocalNodeId(), task.getId()));
+    request.setReason(ASYNC_CANCEL_REASON);
+    // An internal call: the user may delete their own job without holding cluster task permissions.
+    try (ThreadContext.StoredContext ignored =
+        clientRef.threadPool().getThreadContext().stashContext()) {
+      clientRef
+          .admin()
+          .cluster()
+          .cancelTasks(
+              request,
+              ActionListener.wrap(
+                  response -> {},
+                  e ->
+                      LOG.warn(
+                          "Failed to cancel the searches of async PPL task {}", task.getId(), e)));
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to cancel the searches of async PPL task {}", task.getId(), e);
+    }
   }
 
   private static void respondRunning(
