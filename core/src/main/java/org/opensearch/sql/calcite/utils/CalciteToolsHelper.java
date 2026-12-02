@@ -35,6 +35,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.Consumer;
@@ -74,6 +76,8 @@ import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelRoot;
 import org.apache.calcite.rel.RelShuttle;
+import org.apache.calcite.rel.core.CorrelationId;
+import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.hint.HintStrategyTable;
 import org.apache.calcite.rel.logical.LogicalTableScan;
@@ -83,6 +87,9 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelDataTypeSystem;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.runtime.Bindable;
 import org.apache.calcite.runtime.Hook;
@@ -222,6 +229,51 @@ public class CalciteToolsHelper {
     private static Context withEmptyValuesFactory(@Nullable Context context) {
       Context factory = Contexts.of(EmptyValuesFactory.INSTANCE);
       return context == null ? factory : Contexts.chain(factory, context);
+    }
+
+    /**
+     * Calcite's {@code project_} turns an identity project that only renames (possibly after
+     * merging into the project below) into a "virtual" rename: the frame's field names change, but
+     * no RelNode is created, so the plan's row type (the response schema, and what planner rules
+     * rebuild from) keeps the old names. A later rename back to the old names is then seen as a
+     * no-op, and the frame and the RelNode disagree (#5985, #6017, #6018, #6019). Materialize such
+     * a rename as a real project.
+     */
+    @Override
+    public RelBuilder project(
+        Iterable<? extends RexNode> nodes,
+        Iterable<? extends @Nullable String> fieldNames,
+        boolean force,
+        Iterable<CorrelationId> variablesSet) {
+      List<RexNode> exprs = ImmutableList.copyOf(nodes);
+      List<@Nullable String> given = new ArrayList<>();
+      fieldNames.forEach(given::add);
+      RelNode before = peek();
+      super.project(exprs, given, force, variablesSet);
+      RelNode after = peek();
+      boolean noNewRel = after == before || (before instanceof Project p && after == p.getInput());
+      if (force || !noNewRel || after.getRowType().getFieldCount() != exprs.size()) {
+        return this;
+      }
+      // The names Calcite gave the virtual frame: explicit, else AS alias, else the input's name.
+      List<String> beforeNames = before.getRowType().getFieldNames();
+      List<String> afterNames = after.getRowType().getFieldNames();
+      List<String> expected = new ArrayList<>(exprs.size());
+      for (int i = 0; i < exprs.size(); i++) {
+        RexNode e = exprs.get(i);
+        String name = i < given.size() ? given.get(i) : null;
+        if (name == null && e.getKind() == SqlKind.AS) {
+          name = ((RexLiteral) ((RexCall) e).getOperands().get(1)).getValueAs(String.class);
+        } else if (name == null && e instanceof RexInputRef ref) {
+          name = beforeNames.get(ref.getIndex());
+        }
+        expected.add(name != null ? name : afterNames.get(i));
+      }
+      if (!expected.equals(afterNames) && new HashSet<>(expected).size() == expected.size()) {
+        // Names come from the virtual frame; force keeps Calcite from eliding the project again.
+        super.project(fields(), ImmutableList.of(), true, variablesSet);
+      }
+      return this;
     }
 
     @Override
