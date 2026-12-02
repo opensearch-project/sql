@@ -23,6 +23,7 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.query.QueryShardException;
 import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
+import org.opensearch.sql.common.error.QueryDeadlineExceededException;
 import org.opensearch.sql.common.error.QueryProcessingStage;
 import org.opensearch.sql.common.error.ResourceLimitExceededException;
 import org.opensearch.sql.exception.NonFallbackCalciteException;
@@ -56,6 +57,20 @@ public class SyncErrorReportRendererTest {
             ErrorReport.wrap(exceeded).code(ErrorCode.RESOURCE_LIMIT_EXCEEDED).build()));
     assertEquals(
         "Too Many Requests", SyncErrorReportRenderer.renderErrorMap(exceeded).get("reason"));
+  }
+
+  @Test
+  public void exceededQueryDeadlineReturns408UnderEveryWrapper() {
+    QueryDeadlineExceededException deadline =
+        new QueryDeadlineExceededException("Query timed out (plugins.ppl.query.timeout)");
+    assertEquals(408, SyncErrorReportRenderer.statusCodeFor(deadline));
+    assertEquals(408, SyncErrorReportRenderer.statusCodeFor(new RuntimeException(deadline)));
+    assertEquals(
+        408,
+        SyncErrorReportRenderer.statusCodeFor(
+            ErrorReport.wrap(new RuntimeException(new java.sql.SQLException("planning", deadline)))
+                .stage(QueryProcessingStage.PLAN_CONVERSION)
+                .build()));
   }
 
   @Test
