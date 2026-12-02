@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.commons.lang3.tuple.Pair;
 import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 import org.opensearch.sql.data.type.ExprCoreType;
@@ -83,7 +84,24 @@ public final class CoercionUtils {
     if (widestType == null) {
       return null; // No widest type found, return null
     }
-    return arguments.stream().map(arg -> cast(builder, widestType, arg)).toList();
+    // A DECIMAL operand has the same ExprType as DOUBLE, so cast() leaves it alone, while an
+    // INTEGER
+    // operand becomes a DOUBLE literal. Calcite's range merging (RexSimplify Sarg) then compares a
+    // BigDecimal with a Double and throws ClassCastException (#5989). Cast DECIMAL too when a
+    // STRING
+    // operand forces the common type to DOUBLE.
+    boolean stringToDouble = widestType == ExprCoreType.DOUBLE && hasString(arguments);
+    return arguments.stream()
+        .map(
+            arg ->
+                stringToDouble && arg.getType().getSqlTypeName() == SqlTypeName.DECIMAL
+                    ? builder.makeCast(
+                        OpenSearchTypeFactory.convertExprTypeToRelDataType(widestType),
+                        arg,
+                        true,
+                        true)
+                    : cast(builder, widestType, arg))
+        .toList();
   }
 
   /**
