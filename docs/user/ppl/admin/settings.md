@@ -298,6 +298,42 @@ What happens when a query reaches `plugins.calcite.planner.rule_call_limit`. The
 - `truncate` (default): stop optimizing and run the cheapest plan found so far. The query returns the same results, though the plan may be less efficient. If no complete plan was found yet, the query fails with a rule call limit error.
 - `reject`: fail the query with a 400 error that names the limit.
 
+## plugins.query.planning.mode
+
+### Version
+
+3.10
+
+### Description
+
+Controls the per-query planning budget. Every query carries a budget that planning code checks as it works. The setting is dynamic.
+
+- `off`: nothing is checked.
+- `log_only` (default): a query that is cancelled, or that runs past `plugins.ppl.query.timeout`, stops. A query that goes over `plugins.query.planning.timeout_ms` or `plugins.query.planning.max_allocated_bytes` is logged once at WARN and keeps running.
+- `enforce`: a query that goes over a planning limit fails with a 429 error that names the limit. A query that runs past `plugins.ppl.query.timeout` fails with a 408 error.
+
+A query that fails for any of these reasons is not retried on the legacy engine, even when `plugins.calcite.fallback.allowed` is true.
+
+## plugins.query.planning.timeout_ms
+
+### Version
+
+3.10
+
+### Description
+
+The wall time in milliseconds one query may spend, counted from when its planning starts. What happens at the limit is set by `plugins.query.planning.mode`. The default is `0`, which means no limit. The setting is dynamic.
+
+## plugins.query.planning.max_allocated_bytes
+
+### Version
+
+3.10
+
+### Description
+
+The number of bytes one query may allocate on its threads. The count includes memory that is freed again, so it caps the work a query does, not the heap it holds. What happens at the limit is set by `plugins.query.planning.mode`. The default is `0`, which means no limit. The setting is dynamic.
+
 ## plugins.ppl.syntax.legacy.preferred
 
 ### Version
