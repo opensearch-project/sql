@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import lombok.extern.log4j.Log4j2;
 import org.opensearch.sql.data.model.ExprTupleValue;
 import org.opensearch.sql.data.model.ExprValue;
@@ -107,7 +108,10 @@ public class OpenSearchDescribeIndexRequest implements OpenSearchSystemRequest {
     } else {
       // Merge deep copies: MergeRuleHelper mutates the field mappings in place, and a fetched
       // mapping must not be altered by being merged.
-      for (IndexMapping indexMapping : indexMappings.values()) {
+      // Merge in index-name order: conflicts that fall through to LatestRule are last-write-wins,
+      // and the map's own order is randomized per JVM (#5752). shortcut: this makes the winner
+      // deterministic, not principled; replace with an explicit conflict policy (#5610).
+      for (IndexMapping indexMapping : new TreeMap<>(indexMappings).values()) {
         MergeRuleHelper.merge(fieldTypes, deepCopy(indexMapping.getFieldMappings()));
       }
     }

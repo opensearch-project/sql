@@ -60,6 +60,30 @@ class OpenSearchDescribeIndexRequestTest {
     assertEquals(OpenSearchDataType.MappingType.Text, nestedFieldType(textSide, "attrs", "env"));
   }
 
+  /**
+   * An object-vs-scalar conflict falls through to {@code LatestRule}, so the merged type must not
+   * depend on the iteration order of the fetched mappings (#5752: the JDK randomizes the order of
+   * its immutable maps per JVM). The index that sorts last by name wins, in either order.
+   */
+  @Test
+  void getFieldTypesDoesNotDependOnIndexMappingIterationOrder() {
+    when(mapping.getFieldMappings())
+        .thenReturn(Map.of("z", OpenSearchDataType.of(OpenSearchDataType.MappingType.Keyword)));
+    when(mapping2.getFieldMappings())
+        .thenReturn(Map.of("z", nestedObject("name", OpenSearchDataType.MappingType.Keyword)));
+    when(client.getIndexMappings("a-*"))
+        .thenReturn(ImmutableMap.of("a-scalar", mapping, "a-object", mapping2));
+    when(client.getIndexMappings("b-*"))
+        .thenReturn(ImmutableMap.of("a-object", mapping2, "a-scalar", mapping));
+
+    OpenSearchDataType first =
+        new OpenSearchDescribeIndexRequest(client, "a-*").getFieldTypes().get("z");
+    OpenSearchDataType second =
+        new OpenSearchDescribeIndexRequest(client, "b-*").getFieldTypes().get("z");
+
+    assertEquals(first.getMappingType(), second.getMappingType());
+  }
+
   private static OpenSearchDataType nestedObject(
       String innerField, OpenSearchDataType.MappingType innerType) {
     return OpenSearchDataType.of(
