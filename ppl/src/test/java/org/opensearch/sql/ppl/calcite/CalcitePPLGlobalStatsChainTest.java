@@ -24,4 +24,18 @@ public class CalcitePPLGlobalStatsChainTest extends CalcitePPLAbstractTest {
   public void testCountOverGlobalAvg() {
     verifyResult(getRelNode("source=EMP | stats avg(SAL) as a | stats count() as c"), "c=1\n");
   }
+
+  // Review M3: a step between the two stats, and an empty input
+  @Test
+  public void testCountOverGlobalCountWithEval() {
+    verifyResult(
+        getRelNode("source=EMP | stats count() as c | eval d = c + 1 | stats count() as n"),
+        "n=1\n");
+  }
+
+  @Test
+  public void testCountOverGlobalCountAfterHeadZero() {
+    verifyResult(
+        getRelNode("source=EMP | head 0 | stats count() as c | stats count() as n"), "n=1\n");
+  }
 }
