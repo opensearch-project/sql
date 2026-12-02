@@ -34,4 +34,21 @@ public class CalcitePPLStringNumberCompareTest extends CalcitePPLAbstractTest {
     getRelNode("source=EMP | where ENAME = 0.5 | where ENAME = 0");
     getRelNode("source=EMP | where ENAME <= 0.5 | where 0 = ENAME");
   }
+
+  // Review M2: a double field against a string literal and a number literal in one filter
+  @Test
+  public void testDoubleFieldStringAndNumberRange() {
+    String d = "source=EMP | eval d = cast(SAL as double) | ";
+    getRelNode(d + "where d > '2' and d < 3");
+    getRelNode(d + "where d > '2.5' and d < 3");
+    getRelNode(d + "where d > '2' and d < 3.5");
+    getRelNode(d + "where d > 2 and d < '3'");
+    getRelNode(d + "where d = '2' or d = 3");
+    getRelNode(d + "where d = '2' or d = 3.5");
+  }
+
+  @Test
+  public void testDoubleFieldNonNumericStringStillPlans() {
+    getRelNode("source=EMP | eval d = cast(SAL as double) | where d > 'abc' and d < 3");
+  }
 }

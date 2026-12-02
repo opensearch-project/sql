@@ -8,6 +8,7 @@ package org.opensearch.sql.expression.function;
 import static org.opensearch.sql.data.type.ExprCoreType.UNKNOWN;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +19,7 @@ import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.commons.lang3.tuple.Pair;
@@ -94,14 +96,34 @@ public final class CoercionUtils {
     return arguments.stream()
         .map(
             arg ->
-                stringToDouble && arg.getType().getSqlTypeName() == SqlTypeName.DECIMAL
-                    ? builder.makeCast(
-                        OpenSearchTypeFactory.convertExprTypeToRelDataType(widestType),
-                        arg,
-                        true,
-                        true)
-                    : cast(builder, widestType, arg))
+                stringToDouble && numericStringLiteral(arg) != null
+                    ? builder.makeExactLiteral(numericStringLiteral(arg))
+                    : stringToDouble && arg.getType().getSqlTypeName() == SqlTypeName.DECIMAL
+                        ? builder.makeCast(
+                            OpenSearchTypeFactory.convertExprTypeToRelDataType(widestType),
+                            arg,
+                            true,
+                            true)
+                        : cast(builder, widestType, arg))
         .toList();
+  }
+
+  /**
+   * The value of a numeric string literal, else null. A string literal cast to DOUBLE is folded to
+   * a literal of another Java class than a number literal beside it, and range merging then throws
+   * ClassCastException (review M2 of #5989), so comparisons use the plain number, as for {@code d >
+   * 2}. A non-numeric string keeps its SAFE_CAST (null).
+   */
+  private static @Nullable BigDecimal numericStringLiteral(RexNode arg) {
+    if (!(arg instanceof RexLiteral literal)
+        || !SqlTypeName.CHAR_TYPES.contains(literal.getType().getSqlTypeName())) {
+      return null;
+    }
+    try {
+      return new BigDecimal(literal.getValueAs(String.class));
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /**
