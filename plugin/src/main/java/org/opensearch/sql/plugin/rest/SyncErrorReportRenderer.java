@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import org.apache.calcite.runtime.CalciteException;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.opensearch.OpenSearchException;
 import org.opensearch.action.search.SearchPhaseExecutionException;
@@ -114,6 +115,10 @@ public final class SyncErrorReportRenderer {
         || throwable instanceof QueryEngineException
         || throwable instanceof SyntaxCheckException
         || throwable instanceof DataSourceClientException
-        || throwable instanceof IllegalAccessException;
+        || throwable instanceof IllegalAccessException
+        // A runtime function rejecting an argument value, such as locate start 0 or a negative
+        // substring length. shortcut: matches every CalciteException; narrow it if a server-side
+        // defect ever surfaces as one.
+        || throwable instanceof CalciteException;
   }
 }
