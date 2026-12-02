@@ -37,4 +37,12 @@ public class CalcitePPLSchemaNameIT extends PPLIntegTestCase {
     verifySchemaInOrder(result, schema("x", "bigint"));
     verifyDataRows(result, rows(4));
   }
+
+  /** #6017 */
+  @Test
+  public void testEvalAliasAfterSingleFieldAndWhere() throws IOException {
+    JSONObject result = query("fields age | where age > 60 | eval e = age | fields e | dedup e");
+    verifySchemaInOrder(result, schema("e", "int"));
+    verifyDataRows(result, rows(70));
+  }
 }

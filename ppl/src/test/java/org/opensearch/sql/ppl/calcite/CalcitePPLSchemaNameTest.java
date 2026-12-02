@@ -35,4 +35,12 @@ public class CalcitePPLSchemaNameTest extends CalcitePPLAbstractTest {
     assertNames("source=EMP | stats count() as x | eval x = x | fields x", "x");
     assertNames("source=EMP | stats count() as x by JOB | eval x = x | fields x", "x");
   }
+
+  /** #6017: eval alias after a single-column fields and a where/sort. */
+  @Test
+  public void testEvalAliasAfterSingleFieldAndFilter() {
+    assertNames("source=EMP | fields SAL | where SAL > 0 | eval e = SAL | fields e", "e");
+    assertNames("source=EMP | fields SAL | sort SAL | eval e = SAL | fields e", "e");
+    assertNames("source=EMP | fields SAL | where SAL > 0 | eval e = SAL | fields e | dedup e", "e");
+  }
 }
