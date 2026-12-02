@@ -93,6 +93,7 @@ import org.opensearch.sql.expression.function.BuiltinFunctionName;
 import org.opensearch.sql.expression.function.PPLBuiltinOperators;
 import org.opensearch.sql.opensearch.data.type.OpenSearchBinaryType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchDataType;
+import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.request.PredicateAnalyzer.NamedFieldExpression;
 import org.opensearch.sql.opensearch.request.PredicateAnalyzer.ScriptQueryExpression;
 import org.opensearch.sql.opensearch.response.agg.ArgMaxMinParser;
@@ -652,9 +653,19 @@ public class AggregateAnalyzer {
                 SortBuilders.scriptSort(script, getScriptSortType(ref.getType())).order(order));
             continue;
           }
+          // A text field is sorted on its keyword sub-field; without one the shard rejects the
+          // sort (#6020), so give up the pushdown and let the engine sort after the dedup.
+          String sortField =
+              OpenSearchTextType.toKeywordSubField(key.field(), helper.fieldTypes.get(key.field()));
+          if (sortField == null) {
+            throw new AggregateAnalyzer.AggregateAnalyzerException(
+                String.format(
+                    "Cannot push down a dedup sort on text field [%s] without a keyword sub-field",
+                    key.field()));
+          }
           String missing = order == SortOrder.ASC ? "_first" : "_last";
           topHitsAggregationBuilder.sort(
-              SortBuilders.fieldSort(key.field()).order(order).missing(missing));
+              SortBuilders.fieldSort(sortField).order(order).missing(missing));
         }
         // Build a mapping from original index field name to output (renamed) field names.
         // top_hits returns _source / fields keyed by the original index name, but the Calcite
