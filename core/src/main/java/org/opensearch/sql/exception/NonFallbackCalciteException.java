@@ -5,8 +5,10 @@
 
 package org.opensearch.sql.exception;
 
+import org.opensearch.sql.common.error.NonFallbackError;
+
 /** Non-fallback to v2 exception for Calcite. */
-public class NonFallbackCalciteException extends QueryEngineException {
+public class NonFallbackCalciteException extends QueryEngineException implements NonFallbackError {
 
   public NonFallbackCalciteException(String message) {
     super(message);

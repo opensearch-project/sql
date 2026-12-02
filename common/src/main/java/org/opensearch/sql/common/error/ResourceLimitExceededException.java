@@ -12,7 +12,7 @@ package org.opensearch.sql.common.error;
  * this type gives clients a stable, semantic name to match on. The message is the customer-facing
  * {@code reason}; put the explanation and remedy in the {@link ErrorReport} details.
  */
-public class ResourceLimitExceededException extends RuntimeException {
+public class ResourceLimitExceededException extends RuntimeException implements NonFallbackError {
 
   public ResourceLimitExceededException(String message) {
     super(message);
