@@ -1072,12 +1072,32 @@ public class PPLFuncImpTable {
           PPLTypeChecker.family(SqlTypeFamily.DATETIME, SqlTypeFamily.DATETIME));
       registerWideningIntegerOperator(MULTIPLY, SqlStdOperatorTable.MULTIPLY);
       registerWideningIntegerOperator(MULTIPLYFUNCTION, SqlStdOperatorTable.MULTIPLY);
-      registerOperator(TRUNCATE, SqlStdOperatorTable.TRUNCATE);
+      // Calcite's own checker is not an OR of family checkers, so wrapping it would leave the
+      // function unchecked (#5886). Mirror ROUND's explicit checker.
+      registerOperator(
+          TRUNCATE,
+          SqlStdOperatorTable.TRUNCATE,
+          PPLTypeChecker.wrapComposite(
+              (CompositeOperandTypeChecker)
+                  OperandTypes.NUMERIC.or(
+                      OperandTypes.family(SqlTypeFamily.NUMERIC, SqlTypeFamily.INTEGER)),
+              false));
       registerOperator(ASCII, SqlStdOperatorTable.ASCII);
       registerOperator(LENGTH, SqlStdOperatorTable.CHAR_LENGTH);
       registerOperator(LOWER, SqlStdOperatorTable.LOWER);
-      registerOperator(POSITION, SqlStdOperatorTable.POSITION);
-      registerOperator(LOCATE, SqlStdOperatorTable.POSITION);
+      // Calcite's POSITION checker is custom, so declare the PPL signatures explicitly (#5886).
+      PPLTypeChecker positionChecker =
+          PPLTypeChecker.wrapComposite(
+              (CompositeOperandTypeChecker)
+                  OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.CHARACTER)
+                      .or(
+                          OperandTypes.family(
+                              SqlTypeFamily.CHARACTER,
+                              SqlTypeFamily.CHARACTER,
+                              SqlTypeFamily.INTEGER)),
+              false);
+      registerOperator(POSITION, SqlStdOperatorTable.POSITION, positionChecker);
+      registerOperator(LOCATE, SqlStdOperatorTable.POSITION, positionChecker);
       // Register REPLACE with automatic PCRE-to-Java backreference conversion
       register(
           REPLACE,
@@ -1194,9 +1214,15 @@ public class PPLFuncImpTable {
       // Register library operator
       registerOperator(REGEXP, SqlLibraryOperators.REGEXP);
       registerOperator(REGEXP_MATCH, SqlLibraryOperators.REGEXP_CONTAINS);
-      registerOperator(CONCAT, SqlLibraryOperators.CONCAT_FUNCTION);
-      registerOperator(CONCAT_WS, SqlLibraryOperators.CONCAT_WS);
-      registerOperator(CONCAT_WS, SqlLibraryOperators.CONCAT_WS);
+      // Calcite's variadic REPEAT checkers cannot be wrapped, so declare them explicitly (#5886).
+      registerOperator(
+          CONCAT,
+          SqlLibraryOperators.CONCAT_FUNCTION,
+          PPLTypeChecker.repeat(1, SqlTypeFamily.CHARACTER));
+      registerOperator(
+          CONCAT_WS,
+          SqlLibraryOperators.CONCAT_WS,
+          PPLTypeChecker.repeat(2, SqlTypeFamily.CHARACTER));
       registerOperator(REVERSE, SqlLibraryOperators.REVERSE);
       registerOperator(RIGHT, SqlLibraryOperators.RIGHT);
       registerOperator(LEFT, SqlLibraryOperators.LEFT);

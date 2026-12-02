@@ -176,6 +176,48 @@ public interface PPLTypeChecker {
   }
 
   /**
+   * A {@code PPLTypeChecker} for variadic functions: at least {@code min} operands, each of the
+   * same {@link SqlTypeFamily}. Instances can be created using {@link #repeat(int, SqlTypeFamily)}.
+   */
+  class PPLRepeatFamilyTypeChecker implements PPLTypeChecker {
+    // shortcut: signatures are enumerated up to MAX_ARGS operands (as the Calcite-backed checkers
+    // do); calls with more operands still validate, they just get no coercion candidates.
+    private static final int MAX_ARGS = 10;
+    private final int min;
+    private final SqlTypeFamily family;
+
+    public PPLRepeatFamilyTypeChecker(int min, SqlTypeFamily family) {
+      this.min = min;
+      this.family = family;
+    }
+
+    @Override
+    public boolean checkOperandTypes(List<RelDataType> types) {
+      return types.size() >= min
+          && validateOperands(Collections.nCopies(types.size(), family), types);
+    }
+
+    @Override
+    public String getAllowedSignatures() {
+      return PPLTypeChecker.formatSignatures(getParameterTypes());
+    }
+
+    @Override
+    public List<List<RelDataType>> getParameterTypes() {
+      List<List<RelDataType>> signatures = new ArrayList<>();
+      for (int i = min; i <= MAX_ARGS; i++) {
+        signatures.addAll(getRelDataTypeSignatures(Collections.nCopies(i, family)));
+      }
+      return signatures;
+    }
+
+    @Override
+    public @Nullable List<SqlTypeFamily> matchedFamilies(List<RelDataType> types) {
+      return checkOperandTypes(types) ? Collections.nCopies(types.size(), family) : null;
+    }
+  }
+
+  /**
    * A {@code PPLTypeChecker} implementation that wraps a Calcite {@link
    * ImplicitCastOperandTypeChecker}.
    *
@@ -511,6 +553,11 @@ public interface PPLTypeChecker {
    */
   static PPLFamilyTypeChecker family(SqlTypeFamily... families) {
     return new PPLFamilyTypeChecker(families);
+  }
+
+  /** A checker for a variadic function taking at least {@code min} operands of one family. */
+  static PPLRepeatFamilyTypeChecker repeat(int min, SqlTypeFamily family) {
+    return new PPLRepeatFamilyTypeChecker(min, family);
   }
 
   /**
