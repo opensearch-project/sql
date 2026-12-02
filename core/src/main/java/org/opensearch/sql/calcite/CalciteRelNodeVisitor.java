@@ -350,7 +350,9 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       context.relBuilder.variable(v::set);
       context.pushCorrelVar(v.get());
     }
-    RexNode condition = rexVisitor.analyze(node.getCondition(), context);
+    RexNode condition =
+        CalciteRexNodeVisitor.requireBoolean(
+            "WHERE", rexVisitor.analyze(node.getCondition(), context));
     if (containsSubqueryExpression) {
       context.relBuilder.filter(ImmutableList.of(v.get().id), condition);
       context.popCorrelVar();

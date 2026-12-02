@@ -203,22 +203,22 @@ public class CalciteRexNodeVisitor extends AbstractNodeVisitor<RexNode, CalciteP
   public RexNode visitAnd(And node, CalcitePlanContext context) {
     final RelDataType booleanType =
         context.rexBuilder.getTypeFactory().createSqlType(SqlTypeName.BOOLEAN);
-    final RexNode left = analyze(node.getLeft(), context);
-    final RexNode right = analyze(node.getRight(), context);
+    final RexNode left = requireBoolean("AND", analyze(node.getLeft(), context));
+    final RexNode right = requireBoolean("AND", analyze(node.getRight(), context));
     return context.rexBuilder.makeCall(booleanType, SqlStdOperatorTable.AND, List.of(left, right));
   }
 
   @Override
   public RexNode visitOr(Or node, CalcitePlanContext context) {
-    final RexNode left = analyze(node.getLeft(), context);
-    final RexNode right = analyze(node.getRight(), context);
+    final RexNode left = requireBoolean("OR", analyze(node.getLeft(), context));
+    final RexNode right = requireBoolean("OR", analyze(node.getRight(), context));
     return context.relBuilder.or(left, right);
   }
 
   @Override
   public RexNode visitXor(Xor node, CalcitePlanContext context) {
-    final RexNode left = analyze(node.getLeft(), context);
-    final RexNode right = analyze(node.getRight(), context);
+    final RexNode left = requireBoolean("XOR", analyze(node.getLeft(), context));
+    final RexNode right = requireBoolean("XOR", analyze(node.getRight(), context));
     return context.relBuilder.notEquals(left, right);
   }
 
@@ -232,7 +232,22 @@ public class CalciteRexNodeVisitor extends AbstractNodeVisitor<RexNode, CalciteP
         return result;
       }
     }
-    return context.relBuilder.not(analyze(node.getExpression(), context));
+    return context.relBuilder.not(requireBoolean("NOT", analyze(node.getExpression(), context)));
+  }
+
+  /**
+   * Rejects a non-boolean operand of a logical operator or filter condition with a 400 instead of
+   * letting it fail in codegen or on the shard (#5986). NULL and ANY (dynamic) types pass.
+   */
+  public static RexNode requireBoolean(String function, RexNode operand) {
+    SqlTypeName type = operand.getType().getSqlTypeName();
+    if (type == SqlTypeName.BOOLEAN || type == SqlTypeName.NULL || type == SqlTypeName.ANY) {
+      return operand;
+    }
+    throw new ExpressionEvaluationException(
+        String.format(
+            "%s function expects {[BOOLEAN]}, but got [%s]",
+            function, OpenSearchTypeFactory.convertRelDataTypeToExprType(operand.getType())));
   }
 
   @Override
