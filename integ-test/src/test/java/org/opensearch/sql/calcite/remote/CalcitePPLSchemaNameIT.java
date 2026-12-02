@@ -45,4 +45,12 @@ public class CalcitePPLSchemaNameIT extends PPLIntegTestCase {
     verifySchemaInOrder(result, schema("e", "int"));
     verifyDataRows(result, rows(70));
   }
+
+  /** #6018 */
+  @Test
+  public void testRenameAfterDedup() throws IOException {
+    JSONObject result = query("where age > 60 | fields name, age | dedup name | rename age as r");
+    verifySchemaInOrder(result, schema("name", "string"), schema("r", "int"));
+    verifyDataRows(result, rows("Jake", 70));
+  }
 }
