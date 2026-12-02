@@ -940,6 +940,15 @@ public class CalciteRexNodeVisitor extends AbstractNodeVisitor<RexNode, CalciteP
               "Cannot cast an %s to %s",
               containerType, OpenSearchTypeFactory.getLegacyTypeName(type, context.queryType)));
     }
+    // The conversion table in docs/user/ppl/functions/conversion.md lists datetime to NUMBER as
+    // N/A. Without this check the cast is planned and returns null for every row.
+    if (OpenSearchTypeFactory.isTimeBasedType(expr.getType()) && SqlTypeUtil.isNumeric(type)) {
+      throw new SemanticCheckException(
+          StringUtils.format(
+              "Cannot cast %s to %s",
+              OpenSearchTypeFactory.convertRelDataTypeToExprType(expr.getType()),
+              OpenSearchTypeFactory.getLegacyTypeName(type, context.queryType)));
+    }
     // call makeCast() instead of cast() because the saft parameter is true could avoid exception.
     return context.rexBuilder.makeCast(nullableType, expr, true, true);
   }

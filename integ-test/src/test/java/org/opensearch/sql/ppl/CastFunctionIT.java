@@ -304,6 +304,29 @@ public class CastFunctionIT extends PPLIntegTestCase {
     }
   }
 
+  // #6015: docs list TIMESTAMP/DATE/TIME to NUMBER as N/A, but the cast used to return null
+  @Test
+  public void testCastDatetimeToNumberIsRejected() {
+    for (String expr :
+        new String[] {
+          "cast(cast(date_value as timestamp) as long)",
+          "cast(cast(date_value as timestamp) as double)",
+          "cast(cast(date_value as timestamp) as int)",
+          "cast(cast(date_value as date) as long)",
+          "cast(cast(date_value as time) as double)"
+        }) {
+      Throwable t =
+          assertThrowsWithReplace(
+              SemanticCheckException.class,
+              () ->
+                  executeQuery(
+                      String.format(
+                          "source=%s | eval a = %s | fields a",
+                          TEST_INDEX_DATATYPE_NONNUMERIC, expr)));
+      verifyErrorMessageContains(t, "Cannot cast");
+    }
+  }
+
   @Test
   public void testCastDecimal() throws IOException {
     JSONObject actual =

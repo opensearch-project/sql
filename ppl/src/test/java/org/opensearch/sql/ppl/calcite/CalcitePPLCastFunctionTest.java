@@ -171,4 +171,23 @@ public class CalcitePPLCastFunctionTest extends CalcitePPLAbstractTest {
     RelNode root = getRelNode(ppl);
     verifyResult(root, "EMPNO=7369; a=6; b=null\nEMPNO=7499; a=5; b=7\n");
   }
+
+  // #6015: conversion.md lists datetime to NUMBER as N/A; the cast used to return null
+  @Test
+  public void testCastDatetimeToNumberIsRejected() {
+    for (String expr :
+        new String[] {
+          "cast(HIREDATE as long)",
+          "cast(HIREDATE as double)",
+          "cast(cast(HIREDATE as timestamp) as int)",
+          "cast(cast(HIREDATE as time) as float)"
+        }) {
+      try {
+        RelNode root = getRelNode("source=EMP | eval a = " + expr + " | fields a");
+        fail("expected error, got " + root);
+      } catch (Exception e) {
+        assertThat(e.getMessage(), containsString("Cannot cast"));
+      }
+    }
+  }
 }
