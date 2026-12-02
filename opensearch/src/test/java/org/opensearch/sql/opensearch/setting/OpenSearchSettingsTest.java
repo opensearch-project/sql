@@ -65,6 +65,30 @@ class OpenSearchSettingsTest {
   }
 
   @Test
+  void planningSettingsAreDynamicAndDefaultToLogOnlyUnlimited() {
+    org.opensearch.common.settings.Settings empty = org.opensearch.common.settings.Settings.EMPTY;
+    assertEquals("log_only", OpenSearchSettings.PLANNING_MODE_SETTING.get(empty));
+    assertEquals(0L, OpenSearchSettings.PLANNING_TIMEOUT_MS_SETTING.get(empty));
+    assertEquals(0L, OpenSearchSettings.PLANNING_MAX_ALLOCATED_BYTES_SETTING.get(empty));
+    List<Setting<?>> registered = OpenSearchSettings.pluginSettings();
+    for (Setting<?> setting :
+        List.of(
+            OpenSearchSettings.PLANNING_MODE_SETTING,
+            OpenSearchSettings.PLANNING_TIMEOUT_MS_SETTING,
+            OpenSearchSettings.PLANNING_MAX_ALLOCATED_BYTES_SETTING)) {
+      assertTrue(registered.contains(setting), setting.getKey());
+      assertTrue(setting.isDynamic(), setting.getKey());
+    }
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            OpenSearchSettings.PLANNING_MODE_SETTING.get(
+                org.opensearch.common.settings.Settings.builder()
+                    .put("plugins.query.planning.mode", "loud")
+                    .build()));
+  }
+
+  @Test
   void pluginSettings() {
     List<Setting<?>> settings = OpenSearchSettings.pluginSettings();
 

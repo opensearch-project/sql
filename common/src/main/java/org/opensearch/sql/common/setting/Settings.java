@@ -49,6 +49,9 @@ public abstract class Settings {
     CALCITE_PLANNER_RULE_CALL_LIMIT("plugins.calcite.planner.rule_call_limit"),
     CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT(
         "plugins.calcite.planner.rule_call_limit_enforcement"),
+    PLANNING_MODE("plugins.query.planning.mode"),
+    PLANNING_TIMEOUT_MS("plugins.query.planning.timeout_ms"),
+    PLANNING_MAX_ALLOCATED_BYTES("plugins.query.planning.max_allocated_bytes"),
 
     /** Query Settings. */
     FIELD_TYPE_TOLERANCE("plugins.query.field_type_tolerance"),

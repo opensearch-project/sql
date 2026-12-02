@@ -27,6 +27,7 @@ import org.opensearch.sql.ast.expression.AggregateFunction;
 import org.opensearch.sql.ast.expression.Function;
 import org.opensearch.sql.ast.expression.UnresolvedExpression;
 import org.opensearch.sql.ast.tree.HighlightConfig;
+import org.opensearch.sql.calcite.plan.RequestBudget;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper.OpenSearchRelBuilder;
@@ -47,6 +48,11 @@ public class CalcitePlanContext {
 
   /** Volcano rule call budget for this query; see {@link RuleCallLimit}. */
   public final RuleCallLimit.Scope ruleCallScope;
+
+  /**
+   * The token every planning hook checks to learn whether the query must stop. Shared by clones.
+   */
+  public final RequestBudget requestBudget;
 
   /** This thread local variable is only used to skip script encoding in script pushdown. */
   public static final ThreadLocal<Boolean> skipEncoding = ThreadLocal.withInitial(() -> false);
@@ -151,8 +157,10 @@ public class CalcitePlanContext {
     this.connection = CalciteToolsHelper.connect(config, TYPE_FACTORY);
     this.ruleCallScope =
         RuleCallLimit.newScope(sysLimit == null ? null : sysLimit.ruleCallBudget());
-    // The planner is created here and reused by prepareStatement, so the budget must be in place.
-    try (RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCallScope)) {
+    this.requestBudget = new RequestBudget(sysLimit == null ? null : sysLimit.planningLimits());
+    // The planner is created here and reused by prepareStatement, so the budgets must be in place.
+    try (RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCallScope);
+        RequestBudget.Installation ignored2 = RequestBudget.install(requestBudget)) {
       this.relBuilder = CalciteToolsHelper.create(config, TYPE_FACTORY, connection);
     }
     this.rexBuilder = new ExtendedRexBuilder(relBuilder.getRexBuilder());
@@ -171,6 +179,7 @@ public class CalcitePlanContext {
     this.queryType = parent.queryType;
     this.connection = parent.connection;
     this.ruleCallScope = parent.ruleCallScope;
+    this.requestBudget = parent.requestBudget;
     this.relBuilder = parent.relBuilder; // Share the same relBuilder
     this.rexBuilder = parent.rexBuilder; // Share the same rexBuilder
     this.functionProperties = parent.functionProperties;

@@ -102,6 +102,7 @@ import org.apache.calcite.util.Holder;
 import org.apache.calcite.util.Util;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.sql.calcite.CalcitePlanContext;
+import org.opensearch.sql.calcite.plan.RequestBudget;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesFactory;
@@ -621,7 +622,8 @@ public class CalciteToolsHelper {
 
         final RuleCallLimit.Scope ruleCalls = context.ruleCallScope;
         try (Connection connection = context.connection;
-            RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCalls)) {
+            RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCalls);
+            RequestBudget.Installation ignored2 = RequestBudget.install(context.requestBudget)) {
           final RelRunner runner = connection.unwrap(RelRunner.class);
           try {
             return runner.prepareStatement(rel);

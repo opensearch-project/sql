@@ -117,6 +117,7 @@ public final class RequestBudget {
     this.allocatedBytes = allocatedBytes;
     this.cancelled = taskCancelled;
     this.startNanos = clock.getAsLong();
+    enterThread(); // the thread that creates the token is the first to work on the query
   }
 
   /** A token that checks nothing. */
@@ -191,6 +192,13 @@ public final class RequestBudget {
   public long allocatedBytes() {
     long[] base = baseline.get();
     return bankedBytes + (base == null ? 0 : allocatedBytes.getAsLong() - base[0]);
+  }
+
+  private long usedBytes() {
+    if (baseline.get() == null) {
+      enterThread(); // a thread the query reached without enterThread counts from its first check
+    }
+    return allocatedBytes();
   }
 
   /** Wall time since the token was created. */
@@ -276,7 +284,7 @@ public final class RequestBudget {
               limits.timeoutMs(),
               where(site),
               TIMEOUT_SETTING));
-    } else if (limits.maxAllocatedBytes() > 0 && allocatedBytes() > limits.maxAllocatedBytes()) {
+    } else if (limits.maxAllocatedBytes() > 0 && usedBytes() > limits.maxAllocatedBytes()) {
       overrun(
           String.format(
               Locale.ROOT,

@@ -31,6 +31,7 @@ import org.opensearch.common.settings.Setting;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.index.IndexSettings;
 import org.opensearch.search.aggregations.MultiBucketConsumerService;
+import org.opensearch.sql.calcite.plan.RequestBudget;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.setting.Settings;
@@ -229,6 +230,36 @@ public class OpenSearchSettings extends Settings {
           Key.CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT.getKeyValue(),
           RuleCallLimit.Enforcement.TRUNCATE.value(),
           RuleCallLimit.Enforcement::of,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /**
+   * What a planning budget overrun does: {@code off} checks nothing, {@code log_only} enforces the
+   * query deadline and cancellation but only logs budget overruns, {@code enforce} fails the query.
+   */
+  public static final Setting<?> PLANNING_MODE_SETTING =
+      Setting.simpleString(
+          Key.PLANNING_MODE.getKeyValue(),
+          RequestBudget.Mode.LOG_ONLY.value(),
+          RequestBudget.Mode::of,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /** Wall time one query may spend planning, in milliseconds; 0 means unlimited. */
+  public static final Setting<?> PLANNING_TIMEOUT_MS_SETTING =
+      Setting.longSetting(
+          Key.PLANNING_TIMEOUT_MS.getKeyValue(),
+          0L,
+          0L,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /** Bytes one query may allocate while planning; 0 means unlimited. */
+  public static final Setting<?> PLANNING_MAX_ALLOCATED_BYTES_SETTING =
+      Setting.longSetting(
+          Key.PLANNING_MAX_ALLOCATED_BYTES.getKeyValue(),
+          0L,
+          0L,
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
@@ -621,6 +652,24 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
+        Key.PLANNING_MODE,
+        PLANNING_MODE_SETTING,
+        new Updater(Key.PLANNING_MODE));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PLANNING_TIMEOUT_MS,
+        PLANNING_TIMEOUT_MS_SETTING,
+        new Updater(Key.PLANNING_TIMEOUT_MS));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PLANNING_MAX_ALLOCATED_BYTES,
+        PLANNING_MAX_ALLOCATED_BYTES_SETTING,
+        new Updater(Key.PLANNING_MAX_ALLOCATED_BYTES));
+    register(
+        settingBuilder,
+        clusterSettings,
         Key.QUERY_MEMORY_LIMIT,
         QUERY_MEMORY_LIMIT_SETTING,
         new Updater(Key.QUERY_MEMORY_LIMIT));
@@ -871,6 +920,9 @@ public class OpenSearchSettings extends Settings {
         .add(CALCITE_SUPPORT_ALL_JOIN_TYPES_SETTING)
         .add(CALCITE_PLANNER_RULE_CALL_LIMIT_SETTING)
         .add(CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT_SETTING)
+        .add(PLANNING_MODE_SETTING)
+        .add(PLANNING_TIMEOUT_MS_SETTING)
+        .add(PLANNING_MAX_ALLOCATED_BYTES_SETTING)
         .add(DEFAULT_PATTERN_METHOD_SETTING)
         .add(DEFAULT_PATTERN_MODE_SETTING)
         .add(DEFAULT_PATTERN_MAX_SAMPLE_COUNT_SETTING)
