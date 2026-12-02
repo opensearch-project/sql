@@ -145,4 +145,30 @@ public class CalcitePPLCastFunctionTest extends CalcitePPLAbstractTest {
     RelNode root = getRelNode(ppl);
     verifyResult(root, "d=1.0; f=0.0\n");
   }
+
+  // #6014: SAFE_CAST over a CASE operand failed to compile ("non-final local variable")
+  @Test
+  public void testChainedCastOfBooleanToNumbers() {
+    String ppl =
+        "source=EMP | where EMPNO in (7369, 7499, 7844) | eval a = cast(cast(COMM > 0 as int) as"
+            + " long), b = cast(cast(COMM > 0 as int) as double), c = cast(cast(COMM > 0 as double)"
+            + " as long), d = cast(cast(COMM > 0 as int) as string) | fields EMPNO, a, b, c, d";
+    RelNode root = getRelNode(ppl);
+    String expectedResult =
+        ""
+            + "EMPNO=7369; a=null; b=null; c=null; d=null\n"
+            + "EMPNO=7499; a=1; b=1.0; c=1; d=1\n"
+            + "EMPNO=7844; a=0; b=0.0; c=0; d=0\n";
+    verifyResult(root, expectedResult);
+  }
+
+  // #6014 sibling: any CASE operand, not only the boolean rewrite
+  @Test
+  public void testCastOfCaseExpression() {
+    String ppl =
+        "source=EMP | where EMPNO in (7369, 7499) | eval a = cast(case(COMM > 0, 5 else 6) as"
+            + " long), b = cast(case(COMM > 0, '7' else 'x') as int) | fields EMPNO, a, b";
+    RelNode root = getRelNode(ppl);
+    verifyResult(root, "EMPNO=7369; a=6; b=null\nEMPNO=7499; a=5; b=7\n");
+  }
 }

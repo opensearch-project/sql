@@ -5,6 +5,7 @@
 
 package org.opensearch.sql.ppl;
 
+import static org.junit.Assert.assertEquals;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_DATATYPE_NONNUMERIC;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_DATATYPE_NUMERIC;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_DATE_FORMATS;
@@ -274,6 +275,33 @@ public class CastFunctionIT extends PPLIntegTestCase {
                 "source=%s | eval a = cast(cast(boolean_value as STRING) as BOOLEAN)| fields a",
                 TEST_INDEX_DATATYPE_NONNUMERIC));
     verifyDataRows(actual, rows(true));
+  }
+
+  // #6014: the CASE that casts a boolean to an exact number was captured by the outer cast's
+  // generated lambda and failed to compile
+  @Test
+  public void testChainedCastBooleanToNumbers() throws IOException {
+    for (String chain :
+        new String[] {
+          "cast(cast(boolean_value as int) as long)",
+          "cast(cast(boolean_value as long) as int)",
+          "cast(cast(boolean_value as int) as double)",
+          "cast(cast(boolean_value as int) as float)",
+          "cast(cast(boolean_value as int) as string)",
+          "cast(cast(boolean_value as double) as long)",
+          "cast(cast(cast(boolean_value as int) as long) as int)"
+        }) {
+      JSONObject actual =
+          executeQuery(
+              String.format(
+                  "source=%s | eval a = %s | fields a", TEST_INDEX_DATATYPE_NONNUMERIC, chain));
+      assertEquals(
+          chain,
+          1.0,
+          Double.parseDouble(
+              String.valueOf(actual.getJSONArray("datarows").getJSONArray(0).get(0))),
+          0.0);
+    }
   }
 
   @Test

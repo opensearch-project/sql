@@ -7,15 +7,18 @@ package org.opensearch.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlIntervalQualifier;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.SqlTypeName;
@@ -176,6 +179,21 @@ public class ExtendedRexBuilder extends RexBuilder {
             throw new SemanticCheckException(
                 String.format(Locale.ROOT, "Cannot cast from %s to %s", argExprType, udt.name()));
       };
+    }
+    // Calcite compiles SAFE_CAST into a lambda, and the lambda cannot read the non-final local that
+    // holds the value of a CASE operand ("Cannot access non-final local variable
+    // case_when_value"). Push the cast into the branches so no SAFE_CAST has a CASE operand.
+    else if (safe && exp.getKind() == SqlKind.CASE) {
+      List<RexNode> operands = ((RexCall) exp).getOperands();
+      List<RexNode> casted = new ArrayList<>(operands.size());
+      for (int i = 0; i < operands.size(); i++) {
+        boolean isResult = i % 2 == 1 || i == operands.size() - 1;
+        casted.add(
+            isResult
+                ? makeCast(pos, type, operands.get(i), matchNullability, safe, format)
+                : operands.get(i));
+      }
+      return makeCall(type, SqlStdOperatorTable.CASE, casted);
     }
     // Calcite rewrites BOOLEAN -> exact numeric casts into CASE expressions, but has no such
     // rewrite for approximate numeric targets, so the generated code passes a boolean to
