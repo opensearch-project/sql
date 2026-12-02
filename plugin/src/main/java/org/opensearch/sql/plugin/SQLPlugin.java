@@ -124,6 +124,8 @@ import org.opensearch.sql.plugin.rest.RestPPLQueryAction;
 import org.opensearch.sql.plugin.rest.RestPPLStatsAction;
 import org.opensearch.sql.plugin.rest.RestQuerySettingsAction;
 import org.opensearch.sql.plugin.rest.RestUnifiedQueryAction;
+import org.opensearch.sql.plugin.summary.SummaryJobExtension;
+import org.opensearch.sql.plugin.summary.SummaryRunner;
 import org.opensearch.sql.plugin.transport.PPLQueryAction;
 import org.opensearch.sql.plugin.transport.QueryInsightsMarker;
 import org.opensearch.sql.plugin.transport.TransportPPLQueryAction;
@@ -516,6 +518,9 @@ public class SQLPlugin extends Plugin
     ScheduledAsyncQueryJobRunner.getJobRunnerInstance()
         .loadJobResource(client, clusterService, threadPool, asyncQueryExecutorService);
 
+    SummaryRunner.INSTANCE.init(
+        client, pluginClient, threadPool, clusterService.getSettings(), pluginSettings);
+
     EngineExtensionsHolder extensionsHolder = new EngineExtensionsHolder(executionEngineExtensions);
 
     return ImmutableList.of(
@@ -646,6 +651,10 @@ public class SQLPlugin extends Plugin
     systemIndexDescriptors.add(
         new SystemIndexDescriptor(
             SPARK_REQUEST_BUFFER_INDEX_NAME + "*", "SQL Spark Request Buffer index pattern"));
+    systemIndexDescriptors.add(
+        new SystemIndexDescriptor(SummaryJobExtension.JOB_INDEX, "PPL summary job definitions"));
+    systemIndexDescriptors.add(
+        new SystemIndexDescriptor(SummaryJobExtension.STATE_INDEX, "PPL summary progress state"));
     return systemIndexDescriptors;
   }
 }

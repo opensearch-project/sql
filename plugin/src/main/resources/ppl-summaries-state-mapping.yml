@@ -1,0 +1,29 @@
+---
+##
+# Copyright OpenSearch Contributors
+# SPDX-License-Identifier: Apache-2.0
+##
+
+# Schema for .plugins-ppl-summaries-state (one progress doc per summary).
+_meta:
+  schema_version: 1
+dynamic: false
+properties:
+  state:
+    type: keyword
+  checkpoint:
+    type: date
+    format: epoch_millis
+  consecutive_failures:
+    type: integer
+  skipped_ticks:
+    type: long
+  last_skipped_at:
+    type: date
+    format: epoch_millis
+  current_run_started_at:
+    type: date
+    format: epoch_millis
+  job_created_at:
+    type: date
+    format: epoch_millis

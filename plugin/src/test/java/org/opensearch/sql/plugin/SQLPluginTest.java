@@ -36,6 +36,19 @@ public class SQLPluginTest {
     pluginClient.setSubject(subject);
   }
 
+  @Test
+  public void summaryJobAndStateIndicesAreSystemIndices() {
+    // A user with write on .* must not be able to edit a job's run_as roles (privilege escalation).
+    java.util.Set<String> names =
+        new SQLPlugin()
+            .getSystemIndexDescriptors(org.opensearch.common.settings.Settings.EMPTY).stream()
+                .map(org.opensearch.indices.SystemIndexDescriptor::getIndexPattern)
+                .collect(java.util.stream.Collectors.toSet());
+
+    org.junit.Assert.assertTrue(names.contains(".plugins-ppl-summaries"));
+    org.junit.Assert.assertTrue(names.contains(".plugins-ppl-summaries-state"));
+  }
+
   private static class FakeSubject implements PluginSubject {
 
     @Override

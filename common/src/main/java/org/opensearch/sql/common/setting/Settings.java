@@ -40,6 +40,14 @@ public abstract class Settings {
     PPL_REST_ALLOWED_ENDPOINTS("plugins.ppl.rest.allowed_endpoints"),
     PPL_WRITE_COMMANDS_ENABLED("plugins.ppl.write_commands.enable"),
 
+    /** PPL summaries (experimental): scheduled PPL that writes window results to an index. */
+    PPL_SUMMARIES_ENABLED("plugins.ppl.summaries.enabled"),
+    PPL_SUMMARIES_MAX_WINDOWS_PER_RUN("plugins.ppl.summaries.max_windows_per_run"),
+    PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS("plugins.ppl.summaries.max_concurrent_windows"),
+    PPL_SUMMARIES_WINDOW_TIMEOUT("plugins.ppl.summaries.window_timeout"),
+    PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES("plugins.ppl.summaries.max_consecutive_failures"),
+    PPL_SUMMARIES_MAX_BACKFILL_WINDOWS("plugins.ppl.summaries.max_backfill_windows"),
+
     /** Enable Calcite as execution engine */
     CALCITE_ENGINE_ENABLED("plugins.calcite.enabled"),
     CALCITE_FALLBACK_ALLOWED("plugins.calcite.fallback.allowed"),

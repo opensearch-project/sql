@@ -1,0 +1,44 @@
+---
+##
+# Copyright OpenSearch Contributors
+# SPDX-License-Identifier: Apache-2.0
+##
+
+# Schema for .plugins-ppl-summaries (job definitions, schema_version 1).
+# "dynamic: false": unknown fields stay in _source, are not indexed, and are skipped by the parser.
+_meta:
+  schema_version: 1
+dynamic: false
+properties:
+  name:
+    type: keyword
+  enabled:
+    type: boolean
+  enabled_time:
+    type: date
+    format: epoch_millis
+  last_update_time:
+    type: date
+    format: epoch_millis
+  schedule:
+    properties:
+      interval:
+        properties:
+          start_time:
+            type: date
+            format: "strict_date_time||epoch_millis"
+          period:
+            type: integer
+          unit:
+            type: keyword
+  lock_duration_seconds:
+    type: long
+  schema_version:
+    type: integer
+  target:
+    type: keyword
+  created_by:
+    type: keyword
+  created_at:
+    type: date
+    format: epoch_millis
