@@ -162,6 +162,16 @@ public class CalcitePPLCastFunctionTest extends CalcitePPLAbstractTest {
     verifyResult(root, expectedResult);
   }
 
+  // Review M1: the CASE branches unify to double, so the string form of the int branch is 0.0
+  @Test
+  public void testCastOfMixedNumericCaseToStringKeepsCaseType() {
+    String ppl =
+        "source=EMP | where EMPNO in (7499, 7844) | eval x = cast(case(COMM > 0, cast(COMM as"
+            + " double) else 0) as string) | fields EMPNO, x";
+    RelNode root = getRelNode(ppl);
+    verifyResult(root, "EMPNO=7499; x=300.0\nEMPNO=7844; x=0.0\n");
+  }
+
   // #6014 sibling: any CASE operand, not only the boolean rewrite
   @Test
   public void testCastOfCaseExpression() {

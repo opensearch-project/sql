@@ -188,10 +188,16 @@ public class ExtendedRexBuilder extends RexBuilder {
       List<RexNode> casted = new ArrayList<>(operands.size());
       for (int i = 0; i < operands.size(); i++) {
         boolean isResult = i % 2 == 1 || i == operands.size() - 1;
-        casted.add(
-            isResult
-                ? makeCast(pos, type, operands.get(i), matchNullability, safe, format)
-                : operands.get(i));
+        RexNode operand = operands.get(i);
+        if (isResult) {
+          // Apply the CASE's unified type first (int and double branches give double), so the
+          // string form matches casting the whole CASE: cast(case(.. 0 else d) as string) is 0.0.
+          if (operand.getType().getSqlTypeName() != exp.getType().getSqlTypeName()) {
+            operand = makeCast(pos, exp.getType(), operand, matchNullability, safe, format);
+          }
+          operand = makeCast(pos, type, operand, matchNullability, safe, format);
+        }
+        casted.add(operand);
       }
       return makeCall(type, SqlStdOperatorTable.CASE, casted);
     }
