@@ -72,13 +72,9 @@ public class SummaryRunner implements ScheduledJobRunner {
 
   /** Runtime limits, summaries-kernel-v1 §4.6. The S6 settings track feeds these. */
   public record Config(
-      boolean enabled,
-      int maxWindowsPerRun,
-      long windowTimeoutMillis,
-      int maxConsecutiveFailures,
-      int maxConcurrentWindows) {
+      boolean enabled, int maxWindowsPerRun, long windowTimeoutMillis, int maxConcurrentWindows) {
     public static Config defaults() {
-      return new Config(true, 12, 5 * 60_000L, 5, 2);
+      return new Config(true, 12, 5 * 60_000L, 2);
     }
 
     /** Reads the dynamic plugins.ppl.summaries.* settings on every call. */
@@ -93,9 +89,6 @@ public class SummaryRunner implements ScheduledJobRunner {
             settings.<Integer>getSettingValue(
                 org.opensearch.sql.common.setting.Settings.Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN),
             timeout.millis(),
-            settings.<Integer>getSettingValue(
-                org.opensearch.sql.common.setting.Settings.Key
-                    .PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES),
             settings.<Integer>getSettingValue(
                 org.opensearch.sql.common.setting.Settings.Key
                     .PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS));
@@ -790,6 +783,19 @@ public class SummaryRunner implements ScheduledJobRunner {
             }));
   }
 
+  /** The least time a summary must fail continuously before it stops itself. */
+  static final long MIN_FAILING_SECONDS = 5 * 3600;
+
+  /**
+   * Whether {@code failures} failed runs in a row span at least {@code max(5h, 5 * interval)}. The
+   * job runs once per window, so each failed run stands for one window of time. Retrying at that
+   * cadence is the whole backoff, and a failure of any kind, restarts and 429s included, counts the
+   * same. shortcut: counted in runs, so runs skipped while one is in flight stretch the time.
+   */
+  static boolean failedLongEnough(int failures, long windowSeconds) {
+    return (long) failures * windowSeconds >= Math.max(MIN_FAILING_SECONDS, 5 * windowSeconds);
+  }
+
   private void fail(
       SummaryJob job,
       Config cfg,
@@ -800,7 +806,7 @@ public class SummaryRunner implements ScheduledJobRunner {
       boolean stopNow,
       Tick done) {
     int failures = state.getConsecutiveFailures() + 1;
-    boolean stop = stopNow || failures >= cfg.maxConsecutiveFailures();
+    boolean stop = stopNow || failedLongEnough(failures, job.getWindowSeconds());
     LOG.error(
         "summary window failed id={} window_start={} type={} failures={} stop={} reason={}",
         job.getName(),

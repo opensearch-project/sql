@@ -129,14 +129,6 @@ public class OpenSearchSettings extends Settings {
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
-  public static final Setting<Integer> PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING =
-      Setting.intSetting(
-          Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES.getKeyValue(),
-          5,
-          1,
-          Setting.Property.NodeScope,
-          Setting.Property.Dynamic);
-
   /** Most windows a new summary may start behind: each run catches up max_windows_per_run. */
   public static final Setting<Integer> PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING =
       Setting.intSetting(
@@ -557,12 +549,6 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
-        Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES,
-        PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING,
-        new Updater(Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
-    register(
-        settingBuilder,
-        clusterSettings,
         Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS,
         PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING,
         new Updater(Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS));
@@ -929,7 +915,6 @@ public class OpenSearchSettings extends Settings {
         .add(PPL_SUMMARIES_MAX_WINDOWS_PER_RUN_SETTING)
         .add(PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS_SETTING)
         .add(PPL_SUMMARIES_WINDOW_TIMEOUT_SETTING)
-        .add(PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING)
         .add(PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING)
         .add(CALCITE_ENGINE_ENABLED_SETTING)
         .add(CALCITE_FALLBACK_ALLOWED_SETTING)

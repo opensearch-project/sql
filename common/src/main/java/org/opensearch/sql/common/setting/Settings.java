@@ -45,7 +45,6 @@ public abstract class Settings {
     PPL_SUMMARIES_MAX_WINDOWS_PER_RUN("plugins.ppl.summaries.max_windows_per_run"),
     PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS("plugins.ppl.summaries.max_concurrent_windows"),
     PPL_SUMMARIES_WINDOW_TIMEOUT("plugins.ppl.summaries.window_timeout"),
-    PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES("plugins.ppl.summaries.max_consecutive_failures"),
     PPL_SUMMARIES_MAX_BACKFILL_WINDOWS("plugins.ppl.summaries.max_backfill_windows"),
 
     /** Enable Calcite as execution engine */

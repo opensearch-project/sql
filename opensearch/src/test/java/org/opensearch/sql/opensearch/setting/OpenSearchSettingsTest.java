@@ -229,8 +229,6 @@ class OpenSearchSettingsTest {
         org.opensearch.common.unit.TimeValue.timeValueMinutes(5),
         settings.getSettingValue(Settings.Key.PPL_SUMMARIES_WINDOW_TIMEOUT));
     assertEquals(
-        5, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
-    assertEquals(
         1000, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS));
     assertEquals(
         "plugins.ppl.summaries.max_windows_per_run",
@@ -248,7 +246,6 @@ class OpenSearchSettingsTest {
             .put("plugins.ppl.summaries.max_windows_per_run", 3)
             .put("plugins.ppl.summaries.max_concurrent_windows", 4)
             .put("plugins.ppl.summaries.window_timeout", "90s")
-            .put("plugins.ppl.summaries.max_consecutive_failures", 7)
             .build());
 
     assertEquals(false, settings.getSettingValue(Settings.Key.PPL_SUMMARIES_ENABLED));
@@ -258,8 +255,6 @@ class OpenSearchSettingsTest {
     assertEquals(
         org.opensearch.common.unit.TimeValue.timeValueSeconds(90),
         settings.getSettingValue(Settings.Key.PPL_SUMMARIES_WINDOW_TIMEOUT));
-    assertEquals(
-        7, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
   }
 
   @Test
@@ -270,7 +265,6 @@ class OpenSearchSettingsTest {
         List.of(
             "plugins.ppl.summaries.max_windows_per_run",
             "plugins.ppl.summaries.max_concurrent_windows",
-            "plugins.ppl.summaries.max_consecutive_failures",
             "plugins.ppl.summaries.max_backfill_windows")) {
       org.junit.jupiter.api.Assertions.assertThrows(
           IllegalArgumentException.class,

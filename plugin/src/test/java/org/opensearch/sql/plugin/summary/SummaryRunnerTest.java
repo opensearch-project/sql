@@ -151,7 +151,7 @@ public class SummaryRunnerTest {
     store.tc = tc;
     clock = new AtomicReference<>(NOW);
     secured = new AtomicBoolean(false);
-    config = new Config(true, 12, 300_000, 5, 2);
+    config = new Config(true, 12, 300_000, 2);
     semaphore = new Semaphore(2);
     timeouts = new ArrayList<>();
     // The API writes the state doc at create; the runner never creates one.
@@ -294,7 +294,7 @@ public class SummaryRunnerTest {
 
   @Test
   public void maxWindowsPerRunCapsCatchUp() {
-    config = new Config(true, 2, 300_000, 5, 2);
+    config = new Config(true, 2, 300_000, 2);
 
     tick(job());
 
@@ -304,7 +304,7 @@ public class SummaryRunnerTest {
 
   @Test
   public void killSwitchMakesTheRunnerANoOp() {
-    config = new Config(false, 12, 300_000, 5, 2);
+    config = new Config(false, 12, 300_000, 2);
 
     tick(job());
 
@@ -370,22 +370,53 @@ public class SummaryRunnerTest {
     assertEquals(W2.plusSeconds(300), state().getCheckpoint());
   }
 
-  @Test
-  public void fiveConsecutiveFailuresMarkTheSummaryFailedAndDisableTheJob() {
-    for (int i = 1; i <= 4; i++) {
+  /** Fails {@code n} ticks of {@code job} in a row, answering the state after each. */
+  private void failTicks(SummaryJob job, int n) {
+    clock.set(START.plusSeconds(10 * 86_400L)); // a window of every size is due
+    for (int i = 1; i <= n; i++) {
       executor.outcomes.add(new RuntimeException("boom " + i));
-      tick(job());
-      assertEquals(SummaryState.RUNNING, state().getState());
-      assertFalse("not disabled after failure " + i, store.disabled.contains("s"));
+      tick(job);
     }
+  }
 
-    executor.outcomes.add(new RuntimeException("boom 5"));
-    tick(job());
+  @Test
+  public void anHourlySummaryFailsAfterFiveHoursOfFailures() {
+    SummaryJob hourly = jobBuilder().windowSeconds(3600).build();
+    failTicks(hourly, 4);
+    assertEquals(SummaryState.RUNNING, state().getState());
+    assertFalse(store.disabled.contains("s"));
+
+    failTicks(hourly, 1);
 
     assertEquals(5, state().getConsecutiveFailures());
     assertEquals(SummaryState.FAILED, state().getState());
     assertTrue(store.disabled.contains("s"));
     assertNull("checkpoint never moved", state().getCheckpoint());
+  }
+
+  @Test
+  public void aFiveMinuteSummaryKeepsRetryingForFiveHoursBeforeItFails() {
+    // 60 runs of 5 minutes is the 5 hours; the old count of 5 failures was 25 minutes.
+    failTicks(job(), 59);
+    assertEquals(SummaryState.RUNNING, state().getState());
+    assertFalse(store.disabled.contains("s"));
+
+    failTicks(job(), 1);
+
+    assertEquals(60, state().getConsecutiveFailures());
+    assertEquals(SummaryState.FAILED, state().getState());
+    assertTrue(store.disabled.contains("s"));
+  }
+
+  @Test
+  public void aDailySummaryFailsAfterFiveDaysOfFailures() {
+    SummaryJob daily = jobBuilder().windowSeconds(86_400).build();
+    failTicks(daily, 4);
+    assertEquals(SummaryState.RUNNING, state().getState());
+
+    failTicks(daily, 1);
+
+    assertEquals(SummaryState.FAILED, state().getState());
   }
 
   @Test
@@ -532,7 +563,7 @@ public class SummaryRunnerTest {
   /** B5: lock_duration is recomputed from window_timeout on every run, not frozen at create. */
   @Test
   public void jobLockIsAcquiredForTheWholeRunAtTheCurrentWindowTimeout() {
-    config = new Config(true, 12, 600_000, 5, 2); // 10 minutes
+    config = new Config(true, 12, 600_000, 2); // 10 minutes
     org.opensearch.jobscheduler.spi.utils.LockService locks =
         org.mockito.Mockito.mock(org.opensearch.jobscheduler.spi.utils.LockService.class);
     org.opensearch.jobscheduler.spi.JobExecutionContext ctx =
@@ -848,7 +879,7 @@ public class SummaryRunnerTest {
   @Test
   public void lockBusySkipDuringALongWindowDoesNotStallTheSummary() {
     executor.hang = true;
-    config = new Config(true, 1, 300_000, 5, 2);
+    config = new Config(true, 1, 300_000, 2);
     for (int round = 0; round < 3; round++) {
       runner.tick(job(), () -> {}); // run starts, one window in flight
       runner.onLockBusy(job()); // the next scheduled tick finds the lock held
@@ -1111,8 +1142,6 @@ public class SummaryRunnerTest {
     values.put(
         org.opensearch.sql.common.setting.Settings.Key.PPL_SUMMARIES_WINDOW_TIMEOUT,
         org.opensearch.common.unit.TimeValue.timeValueSeconds(90));
-    values.put(
-        org.opensearch.sql.common.setting.Settings.Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES, 7);
 
     java.util.function.Supplier<Config> supplier = Config.from(settings);
 
@@ -1121,7 +1150,6 @@ public class SummaryRunnerTest {
     assertEquals(3, c.maxWindowsPerRun());
     assertEquals(4, c.maxConcurrentWindows());
     assertEquals(90_000L, c.windowTimeoutMillis());
-    assertEquals(7, c.maxConsecutiveFailures());
 
     values.put(org.opensearch.sql.common.setting.Settings.Key.PPL_SUMMARIES_ENABLED, true);
     assertTrue("dynamic: a later change is seen", supplier.get().enabled());
@@ -1130,7 +1158,7 @@ public class SummaryRunnerTest {
   @Test
   public void maxConcurrentWindowsResizesThePermitPoolOnTheNextTick() {
     SummaryRunner.ResizableSemaphore pool = new SummaryRunner.ResizableSemaphore(2);
-    config = new Config(true, 12, 300_000, 5, 1);
+    config = new Config(true, 12, 300_000, 1);
     SummaryRunner r = runnerWith(pool);
     assertTrue(pool.tryAcquire()); // another summary is running
 
