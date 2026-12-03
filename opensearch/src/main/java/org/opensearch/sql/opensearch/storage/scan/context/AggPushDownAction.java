@@ -189,6 +189,24 @@ public class AggPushDownAction implements OSRequestBuilderAction {
     }
   }
 
+  /**
+   * Replaces a composite grouped only by a date histogram with a {@code date_histogram} that
+   * returns the same buckets, in key order, in one response. See {@link SinglePageDateHistogram}.
+   */
+  public void pushDownAsDateHistogram() {
+    if (builderAndParser.getLeft().size() != 1
+        || !(builderAndParser.getLeft().getFirst() instanceof CompositeAggregationBuilder composite)
+        || composite.sources().size() != 1
+        || !(composite.sources().getFirst() instanceof DateHistogramValuesSourceBuilder source)) {
+      return;
+    }
+    DateHistogramAggregationBuilder histogram =
+        buildDateHistogramAggregationBuilder(source, BucketOrder.key(true));
+    histogram.subAggregations(copySubAggregations(composite));
+    builderAndParser =
+        Pair.of(Collections.singletonList(histogram), convertTo(builderAndParser.getRight()));
+  }
+
   /** Re-pushdown a nested aggregation for rare/top to replace the pushed composite aggregation */
   public void rePushDownRareTop(RareTopDigest digest) {
     if (builderAndParser.getLeft().isEmpty()) return;
