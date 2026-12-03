@@ -110,6 +110,18 @@ class OpenSearchRequestBuilderTest {
   }
 
   @Test
+  void push_down_limit_with_offset_past_earlier_limit_requests_no_rows() {
+    // `head 1 | head 6 from 2`: the first head leaves one row, the offset skips past it.
+    requestBuilder.pushDownLimit(1, 0);
+    requestBuilder.pushDownLimit(6, 2);
+
+    OpenSearchRequest request = requestBuilder.build(indexName, null, client);
+
+    assertEquals(0, requestBuilder.getMaxResponseSize());
+    assertNotNull(request);
+  }
+
+  @Test
   void build_query_request_push_down_size() {
     Integer limit = 200;
     Integer offset = 0;

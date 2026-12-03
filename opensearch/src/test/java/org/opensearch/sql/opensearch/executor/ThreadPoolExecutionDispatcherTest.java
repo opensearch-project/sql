@@ -307,6 +307,55 @@ class ThreadPoolExecutionDispatcherTest {
   }
 
   @Test
+  void reportsInitializerErrorFromGeneratedCodeToListenerOnSlowPool() {
+    // Generated code failing in a static initializer (e.g. a constant that can't be folded) is an
+    // Error. It must reach the listener, not escape to OpenSearch's handler, which exits the node.
+    when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
+        .thenReturn(true);
+    when(settings.<TimeValue>getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(new TimeValue(60000));
+    NumberFormatException cause = new NumberFormatException("For input string: \"\"");
+    doThrow(new ExceptionInInitializerError(cause))
+        .when(engine)
+        .execute(any(RelNode.class), any(), any(ResponseListener.class));
+    doAnswer(
+            invocation -> {
+              Runnable task = invocation.getArgument(0);
+              task.run();
+              return null;
+            })
+        .when(complexPool)
+        .execute(any(Runnable.class));
+
+    dispatcher.dispatch(createMockScanWithScripts(), context, listener, engine);
+
+    verify(listener).onFailure(cause);
+  }
+
+  @Test
+  void rethrowsVirtualMachineErrorFromSlowPool() {
+    when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
+        .thenReturn(true);
+    when(settings.<TimeValue>getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(new TimeValue(60000));
+    doThrow(new OutOfMemoryError("heap"))
+        .when(engine)
+        .execute(any(RelNode.class), any(), any(ResponseListener.class));
+    doAnswer(
+            invocation -> {
+              Runnable task = invocation.getArgument(0);
+              task.run();
+              return null;
+            })
+        .when(complexPool)
+        .execute(any(Runnable.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        OutOfMemoryError.class,
+        () -> dispatcher.dispatch(createMockScanWithScripts(), context, listener, engine));
+  }
+
+  @Test
   void reportsSaturatedSlowPoolToListenerWithoutRunningTheQuery() {
     when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
         .thenReturn(true);

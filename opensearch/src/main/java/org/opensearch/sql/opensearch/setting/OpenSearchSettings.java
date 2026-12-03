@@ -31,6 +31,7 @@ import org.opensearch.common.settings.Setting;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.index.IndexSettings;
 import org.opensearch.search.aggregations.MultiBucketConsumerService;
+import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.expression.parse.RegexCommonUtils;
@@ -204,6 +205,30 @@ public class OpenSearchSettings extends Settings {
       Setting.boolSetting(
           Key.CALCITE_SUPPORT_ALL_JOIN_TYPES.getKeyValue(),
           false,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /**
+   * Maximum number of Volcano rule calls while planning one query; 0 disables the limit. Guards
+   * against planner rules that never converge (e.g. opensearch-project/sql#6007).
+   */
+  public static final Setting<?> CALCITE_PLANNER_RULE_CALL_LIMIT_SETTING =
+      Setting.intSetting(
+          Key.CALCITE_PLANNER_RULE_CALL_LIMIT.getKeyValue(),
+          RuleCallLimit.DEFAULT_LIMIT,
+          0,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /**
+   * What happens when a query reaches the rule call limit: {@code truncate} stops exploring and
+   * keeps the cheapest plan found so far, {@code reject} fails the query.
+   */
+  public static final Setting<?> CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT_SETTING =
+      Setting.simpleString(
+          Key.CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT.getKeyValue(),
+          RuleCallLimit.Enforcement.TRUNCATE.value(),
+          RuleCallLimit.Enforcement::of,
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
@@ -584,6 +609,18 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
+        Key.CALCITE_PLANNER_RULE_CALL_LIMIT,
+        CALCITE_PLANNER_RULE_CALL_LIMIT_SETTING,
+        new Updater(Key.CALCITE_PLANNER_RULE_CALL_LIMIT));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT,
+        CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT_SETTING,
+        new Updater(Key.CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT));
+    register(
+        settingBuilder,
+        clusterSettings,
         Key.QUERY_MEMORY_LIMIT,
         QUERY_MEMORY_LIMIT_SETTING,
         new Updater(Key.QUERY_MEMORY_LIMIT));
@@ -832,6 +869,8 @@ public class OpenSearchSettings extends Settings {
         .add(CALCITE_PUSHDOWN_ENABLED_SETTING)
         .add(CALCITE_PUSHDOWN_ROWCOUNT_ESTIMATION_FACTOR_SETTING)
         .add(CALCITE_SUPPORT_ALL_JOIN_TYPES_SETTING)
+        .add(CALCITE_PLANNER_RULE_CALL_LIMIT_SETTING)
+        .add(CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT_SETTING)
         .add(DEFAULT_PATTERN_METHOD_SETTING)
         .add(DEFAULT_PATTERN_MODE_SETTING)
         .add(DEFAULT_PATTERN_MAX_SAMPLE_COUNT_SETTING)

@@ -27,6 +27,7 @@ import org.opensearch.sql.ast.expression.AggregateFunction;
 import org.opensearch.sql.ast.expression.Function;
 import org.opensearch.sql.ast.expression.UnresolvedExpression;
 import org.opensearch.sql.ast.tree.HighlightConfig;
+import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper.OpenSearchRelBuilder;
 import org.opensearch.sql.common.setting.Settings;
@@ -43,6 +44,9 @@ public class CalcitePlanContext {
   public final FunctionProperties functionProperties;
   public final QueryType queryType;
   public final SysLimit sysLimit;
+
+  /** Volcano rule call budget for this query; see {@link RuleCallLimit}. */
+  public final RuleCallLimit.Scope ruleCallScope;
 
   /** This thread local variable is only used to skip script encoding in script pushdown. */
   public static final ThreadLocal<Boolean> skipEncoding = ThreadLocal.withInitial(() -> false);
@@ -145,7 +149,12 @@ public class CalcitePlanContext {
     this.sysLimit = sysLimit;
     this.queryType = queryType;
     this.connection = CalciteToolsHelper.connect(config, TYPE_FACTORY);
-    this.relBuilder = CalciteToolsHelper.create(config, TYPE_FACTORY, connection);
+    this.ruleCallScope =
+        RuleCallLimit.newScope(sysLimit == null ? null : sysLimit.ruleCallBudget());
+    // The planner is created here and reused by prepareStatement, so the budget must be in place.
+    try (RuleCallLimit.Installation ignored = RuleCallLimit.install(ruleCallScope)) {
+      this.relBuilder = CalciteToolsHelper.create(config, TYPE_FACTORY, connection);
+    }
     this.rexBuilder = new ExtendedRexBuilder(relBuilder.getRexBuilder());
     this.functionProperties = new FunctionProperties(QueryType.PPL);
     this.rexLambdaRefMap = new HashMap<>();
@@ -161,6 +170,7 @@ public class CalcitePlanContext {
     this.sysLimit = parent.sysLimit;
     this.queryType = parent.queryType;
     this.connection = parent.connection;
+    this.ruleCallScope = parent.ruleCallScope;
     this.relBuilder = parent.relBuilder; // Share the same relBuilder
     this.rexBuilder = parent.rexBuilder; // Share the same rexBuilder
     this.functionProperties = parent.functionProperties;

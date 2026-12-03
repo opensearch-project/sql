@@ -1223,6 +1223,41 @@ Join types ``inner``, ``left``, ``outer`` (alias of ``left``), ``semi`` and ``an
 2. This setting is node scope.
 3. This setting can be updated dynamically.
 
+plugins.calcite.planner.rule_call_limit
+=======================================
+
+Version
+-------
+3.10
+
+Description
+-----------
+
+The maximum number of planner rule calls while optimizing one query. It stops planner rules that don't converge from running until the node runs out of memory. What happens when a query reaches the limit is set by ``plugins.calcite.planner.rule_call_limit_enforcement``. Most queries use under a few thousand rule calls; queries with many joins can use more.
+
+1. The default value is 100000. ``0`` disables the limit.
+2. This setting is node scope.
+3. This setting can be updated dynamically.
+
+plugins.calcite.planner.rule_call_limit_enforcement
+===================================================
+
+Version
+-------
+3.10
+
+Description
+-----------
+
+What happens when a query reaches ``plugins.calcite.planner.rule_call_limit``:
+
+- ``truncate``: stop optimizing and run the cheapest plan found so far. The query returns the same results, though the plan may be less efficient. If no complete plan was found yet, the query fails with a rule call limit error.
+- ``reject``: fail the query with a 400 error that names the limit.
+
+1. The default value is ``truncate``.
+2. This setting is node scope.
+3. This setting can be updated dynamically.
+
 plugins.ppl.regex.match.limit
 =============================
 

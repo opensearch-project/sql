@@ -5,6 +5,7 @@
 
 package org.opensearch.sql.calcite.remote;
 
+import static org.junit.Assert.assertThrows;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_BANK_WITH_NULL_VALUES;
 import static org.opensearch.sql.util.MatcherUtils.rows;
 import static org.opensearch.sql.util.MatcherUtils.schema;
@@ -15,6 +16,7 @@ import static org.opensearch.sql.util.MatcherUtils.verifySchemaInOrder;
 import java.io.IOException;
 import org.json.JSONObject;
 import org.junit.Test;
+import org.opensearch.client.ResponseException;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.ppl.TopCommandIT;
 
@@ -24,6 +26,22 @@ public class CalciteTopCommandIT extends TopCommandIT {
     super.init();
     enableCalcite();
     loadIndex(Index.BANK_WITH_NULL_VALUES);
+  }
+
+  @Test
+  public void testConstantFoldFailureAfterTopDoesNotKillNode() throws IOException {
+    // floor('') fails to fold inside generated code on the complex worker pool. The resulting
+    // ExceptionInInitializerError used to escape that pool and exit the node.
+    assertThrows(
+        ResponseException.class,
+        () ->
+            executeQuery(
+                String.format(
+                    "source=%s | top 1 age | eval e = floor('')",
+                    TEST_INDEX_BANK_WITH_NULL_VALUES)));
+    JSONObject result =
+        executeQuery(String.format("source=%s | top age", TEST_INDEX_BANK_WITH_NULL_VALUES));
+    verifyNumOfRows(result, 6);
   }
 
   @Test

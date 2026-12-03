@@ -275,6 +275,29 @@ Expected output:
 }
 ```
   
+## plugins.calcite.planner.rule_call_limit
+
+### Version
+
+3.10
+
+### Description
+
+The maximum number of planner rule calls while optimizing one query. It stops planner rules that don't converge from running until the node runs out of memory. Most queries use under a few thousand rule calls; queries with many joins can use more. The default is 100000, and `0` disables the limit. The setting is dynamic.
+
+## plugins.calcite.planner.rule_call_limit_enforcement
+
+### Version
+
+3.10
+
+### Description
+
+What happens when a query reaches `plugins.calcite.planner.rule_call_limit`. The setting is dynamic.
+
+- `truncate` (default): stop optimizing and run the cheapest plan found so far. The query returns the same results, though the plan may be less efficient. If no complete plan was found yet, the query fails with a rule call limit error.
+- `reject`: fail the query with a 400 error that names the limit.
+
 ## plugins.ppl.syntax.legacy.preferred
 
 ### Version
