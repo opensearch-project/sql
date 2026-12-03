@@ -27,6 +27,7 @@ source=accounts
   - [Datasource Settings](admin/datasources.md)  
   - [Prometheus Connector](admin/connectors/prometheus_connector.md)  
   - [Cross-Cluster Search](admin/cross_cluster_search.md)  
+  - [Summaries (experimental)](admin/summaries.md)  
 * **Language Structure**  
   - [Identifiers](general/identifiers.md)  
   - [Data Types](general/datatypes.md)  

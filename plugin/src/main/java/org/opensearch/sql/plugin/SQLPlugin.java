@@ -275,7 +275,8 @@ public class SQLPlugin extends Plugin
         new RestDataSourceQueryAction((OpenSearchSettings) pluginSettings),
         new RestAsyncQueryManagementAction((OpenSearchSettings) pluginSettings),
         new RestDirectQueryManagementAction((OpenSearchSettings) pluginSettings),
-        new RestDirectQueryResourcesManagementAction((OpenSearchSettings) pluginSettings));
+        new RestDirectQueryResourcesManagementAction((OpenSearchSettings) pluginSettings),
+        new org.opensearch.sql.plugin.summary.rest.RestSummaryAction());
   }
 
   /**
