@@ -34,8 +34,7 @@ public class SummaryJobExtension implements JobSchedulerExtension {
 
   @Override
   public ScheduledJobRunner getJobRunner() {
-    // shortcut: no runner yet, and no job can exist before the API; the runner replaces this.
-    return (job, context) -> {};
+    return SummaryRunner.INSTANCE;
   }
 
   @Override

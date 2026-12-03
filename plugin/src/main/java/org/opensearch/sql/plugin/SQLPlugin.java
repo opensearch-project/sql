@@ -125,6 +125,7 @@ import org.opensearch.sql.plugin.rest.RestPPLStatsAction;
 import org.opensearch.sql.plugin.rest.RestQuerySettingsAction;
 import org.opensearch.sql.plugin.rest.RestUnifiedQueryAction;
 import org.opensearch.sql.plugin.summary.SummaryJobExtension;
+import org.opensearch.sql.plugin.summary.SummaryRunner;
 import org.opensearch.sql.plugin.transport.PPLQueryAction;
 import org.opensearch.sql.plugin.transport.QueryInsightsMarker;
 import org.opensearch.sql.plugin.transport.TransportPPLQueryAction;
@@ -516,6 +517,9 @@ public class SQLPlugin extends Plugin
 
     ScheduledAsyncQueryJobRunner.getJobRunnerInstance()
         .loadJobResource(client, clusterService, threadPool, asyncQueryExecutorService);
+
+    SummaryRunner.INSTANCE.init(
+        client, pluginClient, threadPool, clusterService.getSettings(), pluginSettings);
 
     EngineExtensionsHolder extensionsHolder = new EngineExtensionsHolder(executionEngineExtensions);
 
