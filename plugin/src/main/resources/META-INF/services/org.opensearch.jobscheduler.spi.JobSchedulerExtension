@@ -4,3 +4,4 @@
 #
 
 org.opensearch.sql.plugin.SQLPlugin
+org.opensearch.sql.plugin.summary.SummaryJobExtension

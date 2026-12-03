@@ -208,6 +208,95 @@ class OpenSearchSettingsTest {
     }
   }
 
+  private static ClusterSettings realClusterSettings() {
+    java.util.Set<Setting<?>> all =
+        new java.util.HashSet<>(ClusterSettings.BUILT_IN_CLUSTER_SETTINGS);
+    all.addAll(OpenSearchSettings.pluginSettings());
+    all.addAll(OpenSearchSettings.pluginNonDynamicSettings());
+    return new ClusterSettings(org.opensearch.common.settings.Settings.EMPTY, all);
+  }
+
+  @Test
+  void pplSummariesSettingsHaveKernelDefaults() {
+    OpenSearchSettings settings = new OpenSearchSettings(realClusterSettings());
+
+    assertEquals(true, settings.getSettingValue(Settings.Key.PPL_SUMMARIES_ENABLED));
+    assertEquals(
+        12, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN));
+    assertEquals(
+        4, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS));
+    assertEquals(
+        org.opensearch.common.unit.TimeValue.timeValueMinutes(5),
+        settings.getSettingValue(Settings.Key.PPL_SUMMARIES_WINDOW_TIMEOUT));
+    assertEquals(
+        5, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
+    assertEquals(
+        1000, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS));
+    assertEquals(
+        "plugins.ppl.summaries.max_windows_per_run",
+        Settings.Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN.getKeyValue());
+  }
+
+  @Test
+  void pplSummariesSettingsUpdateDynamically() {
+    ClusterSettings cluster = realClusterSettings();
+    OpenSearchSettings settings = new OpenSearchSettings(cluster);
+
+    cluster.applySettings(
+        org.opensearch.common.settings.Settings.builder()
+            .put("plugins.ppl.summaries.enabled", false)
+            .put("plugins.ppl.summaries.max_windows_per_run", 3)
+            .put("plugins.ppl.summaries.max_concurrent_windows", 4)
+            .put("plugins.ppl.summaries.window_timeout", "90s")
+            .put("plugins.ppl.summaries.max_consecutive_failures", 7)
+            .build());
+
+    assertEquals(false, settings.getSettingValue(Settings.Key.PPL_SUMMARIES_ENABLED));
+    assertEquals(3, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN));
+    assertEquals(
+        4, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS));
+    assertEquals(
+        org.opensearch.common.unit.TimeValue.timeValueSeconds(90),
+        settings.getSettingValue(Settings.Key.PPL_SUMMARIES_WINDOW_TIMEOUT));
+    assertEquals(
+        7, (int) settings.getSettingValue(Settings.Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
+  }
+
+  @Test
+  void pplSummariesSettingsRejectValuesBelowOne() {
+    ClusterSettings cluster = realClusterSettings();
+    new OpenSearchSettings(cluster);
+    for (String key :
+        List.of(
+            "plugins.ppl.summaries.max_windows_per_run",
+            "plugins.ppl.summaries.max_concurrent_windows",
+            "plugins.ppl.summaries.max_consecutive_failures",
+            "plugins.ppl.summaries.max_backfill_windows")) {
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              cluster.applySettings(
+                  org.opensearch.common.settings.Settings.builder().put(key, 0).build()),
+          key);
+    }
+  }
+
+  @Test
+  void summariesWindowTimeoutRejectsZero() {
+    ClusterSettings cluster = realClusterSettings();
+    new OpenSearchSettings(cluster);
+    for (String zero : List.of("0", "0s", "0ms")) {
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              cluster.applySettings(
+                  org.opensearch.common.settings.Settings.builder()
+                      .put("plugins.ppl.summaries.window_timeout", zero)
+                      .build()),
+          zero);
+    }
+  }
+
   @Test
   void getSparkExecutionEngineConfigSetting() {
     // Default is empty string

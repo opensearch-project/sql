@@ -98,6 +98,54 @@ public class OpenSearchSettings extends Settings {
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
+  public static final Setting<Boolean> PPL_SUMMARIES_ENABLED_SETTING =
+      Setting.boolSetting(
+          Key.PPL_SUMMARIES_ENABLED.getKeyValue(),
+          true,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<Integer> PPL_SUMMARIES_MAX_WINDOWS_PER_RUN_SETTING =
+      Setting.intSetting(
+          Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN.getKeyValue(),
+          12,
+          1,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<Integer> PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS_SETTING =
+      Setting.intSetting(
+          Key.PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS.getKeyValue(),
+          4,
+          1,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<TimeValue> PPL_SUMMARIES_WINDOW_TIMEOUT_SETTING =
+      Setting.timeSetting(
+          Key.PPL_SUMMARIES_WINDOW_TIMEOUT.getKeyValue(),
+          timeValueMinutes(5),
+          org.opensearch.common.unit.TimeValue.timeValueMillis(1),
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  public static final Setting<Integer> PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING =
+      Setting.intSetting(
+          Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES.getKeyValue(),
+          5,
+          1,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
+  /** Most windows a new summary may start behind: each run catches up max_windows_per_run. */
+  public static final Setting<Integer> PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING =
+      Setting.intSetting(
+          Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS.getKeyValue(),
+          1000,
+          1,
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
   public static final Setting<?> PPL_SYNTAX_LEGACY_PREFERRED_SETTING =
       Setting.boolSetting(
           Key.PPL_SYNTAX_LEGACY_PREFERRED.getKeyValue(),
@@ -485,6 +533,42 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
+        Key.PPL_SUMMARIES_ENABLED,
+        PPL_SUMMARIES_ENABLED_SETTING,
+        new Updater(Key.PPL_SUMMARIES_ENABLED));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN,
+        PPL_SUMMARIES_MAX_WINDOWS_PER_RUN_SETTING,
+        new Updater(Key.PPL_SUMMARIES_MAX_WINDOWS_PER_RUN));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS,
+        PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS_SETTING,
+        new Updater(Key.PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_SUMMARIES_WINDOW_TIMEOUT,
+        PPL_SUMMARIES_WINDOW_TIMEOUT_SETTING,
+        new Updater(Key.PPL_SUMMARIES_WINDOW_TIMEOUT));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES,
+        PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING,
+        new Updater(Key.PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES));
+    register(
+        settingBuilder,
+        clusterSettings,
+        Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS,
+        PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING,
+        new Updater(Key.PPL_SUMMARIES_MAX_BACKFILL_WINDOWS));
+    register(
+        settingBuilder,
+        clusterSettings,
         Key.PPL_QUERY_TIMEOUT,
         PPL_QUERY_TIMEOUT_SETTING,
         new Updater(Key.PPL_QUERY_TIMEOUT));
@@ -841,6 +925,12 @@ public class OpenSearchSettings extends Settings {
         .add(PPL_ENABLED_SETTING)
         .add(PPL_QUERY_TIMEOUT_SETTING)
         .add(PPL_SYNTAX_LEGACY_PREFERRED_SETTING)
+        .add(PPL_SUMMARIES_ENABLED_SETTING)
+        .add(PPL_SUMMARIES_MAX_WINDOWS_PER_RUN_SETTING)
+        .add(PPL_SUMMARIES_MAX_CONCURRENT_WINDOWS_SETTING)
+        .add(PPL_SUMMARIES_WINDOW_TIMEOUT_SETTING)
+        .add(PPL_SUMMARIES_MAX_CONSECUTIVE_FAILURES_SETTING)
+        .add(PPL_SUMMARIES_MAX_BACKFILL_WINDOWS_SETTING)
         .add(CALCITE_ENGINE_ENABLED_SETTING)
         .add(CALCITE_FALLBACK_ALLOWED_SETTING)
         .add(CALCITE_PUSHDOWN_ENABLED_SETTING)
