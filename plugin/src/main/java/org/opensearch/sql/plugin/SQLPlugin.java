@@ -436,7 +436,25 @@ public class SQLPlugin extends Plugin
             new ActionType<>(
                 TransportWriteDirectQueryResourcesRequestAction.NAME,
                 WriteDirectQueryResourcesActionResponse::new),
-            TransportWriteDirectQueryResourcesRequestAction.class));
+            TransportWriteDirectQueryResourcesRequestAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportCreateSummaryAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportCreateSummaryAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportGetSummaryAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportGetSummaryAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportListSummariesAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportListSummariesAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportDeleteSummaryAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportDeleteSummaryAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportStartSummaryAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportStartSummaryAction.class),
+        new ActionHandler<>(
+            org.opensearch.sql.plugin.summary.transport.TransportStopSummaryAction.ACTION_TYPE,
+            org.opensearch.sql.plugin.summary.transport.TransportStopSummaryAction.class));
   }
 
   @Override
@@ -532,7 +550,9 @@ public class SQLPlugin extends Plugin
         extensionsHolder,
         queryJobService,
         securityAdapter,
-        remoteClusters);
+        remoteClusters,
+        // Injected into the summaries transport actions for the job and state system indices.
+        pluginClient);
   }
 
   @Override
