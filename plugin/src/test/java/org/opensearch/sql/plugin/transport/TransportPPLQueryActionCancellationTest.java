@@ -6,11 +6,14 @@
 package org.opensearch.sql.plugin.transport;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -26,6 +29,7 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
+import org.opensearch.action.admin.cluster.node.tasks.cancel.CancelTasksRequest;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
@@ -41,6 +45,8 @@ import org.opensearch.sql.ppl.domain.PPLQueryRequest;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.transport.client.AdminClient;
+import org.opensearch.transport.client.ClusterAdminClient;
 import org.opensearch.transport.client.node.NodeClient;
 
 /**
@@ -52,6 +58,7 @@ public class TransportPPLQueryActionCancellationTest {
   private final PPLService pplService = mock(PPLService.class);
   private final NodeClient client = mock(NodeClient.class);
   private final SecurityAdapter security = mock(SecurityAdapter.class);
+  private final ClusterAdminClient cluster = mock(ClusterAdminClient.class);
   private final ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
 
   @SuppressWarnings("unchecked")
@@ -69,6 +76,10 @@ public class TransportPPLQueryActionCancellationTest {
     ThreadPool pool = mock(ThreadPool.class);
     when(client.threadPool()).thenReturn(pool);
     when(pool.getThreadContext()).thenReturn(threadContext);
+    AdminClient admin = mock(AdminClient.class);
+    when(client.admin()).thenReturn(admin);
+    when(admin.cluster()).thenReturn(cluster);
+    when(client.getLocalNodeId()).thenReturn("owner-node");
     when(pool.generic())
         .thenReturn(
             org.opensearch.common.util.concurrent.OpenSearchExecutors.newDirectExecutorService());
@@ -149,6 +160,68 @@ public class TransportPPLQueryActionCancellationTest {
     assertTrue(task.isCancelled());
     assertEquals("async PPL query cancelled", task.getReasonCancelled());
     verifyNoInteractions(pplService);
+  }
+
+  /**
+   * The submit's transport task has completed by the time a job is cancelled, so its searches are
+   * cancelled by their parent task id; marking the task alone left an aggregation running (#6004).
+   */
+  @Test
+  public void cancelAlsoCancelsTheSearchesTheQueryStarted() throws Exception {
+    threadContext.putHeader("user", "alice");
+    doAnswer(
+            invocation -> {
+              // Sent as an internal call, not as the user who deleted the job.
+              assertNull(threadContext.getHeader("user"));
+              return null;
+            })
+        .when(cluster)
+        .cancelTasks(any(CancelTasksRequest.class), any());
+    PPLQueryTask task = submitRunning();
+
+    cancelRunner();
+
+    ArgumentCaptor<CancelTasksRequest> request = ArgumentCaptor.forClass(CancelTasksRequest.class);
+    verify(cluster).cancelTasks(request.capture(), any());
+    assertEquals(new TaskId("owner-node", task.getId()), request.getValue().getParentTaskId());
+    assertEquals("async PPL query cancelled", request.getValue().getReason());
+    assertTrue(task.isCancelled());
+    assertEquals("alice", threadContext.getHeader("user"));
+  }
+
+  @Test
+  public void cancelStillMarksTheTaskWhenCancellingItsSearchesFails() throws Exception {
+    doThrow(new IllegalStateException("node is closing"))
+        .when(cluster)
+        .cancelTasks(any(CancelTasksRequest.class), any());
+    PPLQueryTask task = submitRunning();
+
+    cancelRunner();
+
+    assertTrue(task.isCancelled());
+    assertEquals("async PPL query cancelled", task.getReasonCancelled());
+  }
+
+  private PPLQueryTask submitRunning() throws Exception {
+    PPLQueryTask task =
+        new TransportPPLQueryRequest("source=test", null, "/_plugins/_ppl")
+            .createTask(3, "transport", PPLQueryAction.NAME, TaskId.EMPTY_TASK_ID, Map.of());
+    when(security.current()).thenReturn(Principal.UNSECURED);
+    when(jobs.submit(any(), eq(Principal.UNSECURED), any(), any()))
+        .thenReturn(
+            CompletableFuture.completedFuture(
+                new QueryResult.Running(
+                    new QueryJobId("owner-node", "query-context"),
+                    org.opensearch.sql.job.QueryProgress.NONE,
+                    java.util.Optional.empty())));
+    submit(task);
+    return task;
+  }
+
+  private void cancelRunner() {
+    ArgumentCaptor<QueryRunner> runner = ArgumentCaptor.forClass(QueryRunner.class);
+    verify(jobs).submit(runner.capture(), eq(Principal.UNSECURED), any(), any());
+    runner.getValue().cancel();
   }
 
   private void submit(Task task) throws Exception {

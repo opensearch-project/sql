@@ -10,6 +10,7 @@ import static org.opensearch.sql.util.MatcherUtils.*;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.hamcrest.Matcher;
 import org.json.JSONArray;
@@ -577,9 +578,11 @@ public class CalciteReplaceCommandIT extends PPLIntegTestCase {
     Request doc = TestUtils.seedDocRequest(WIDE_INDEX, "1");
     doc.setJsonEntity(
         String.format(
+            Locale.ROOT,
             "{\"@timestamp\": \"2026-11-09T00:00:00Z\", \"status\": \"s1\", \"code\": 201,"
                 + " \"attributes\": {\"f1\": \"v1\", \"f%d\": \"x%d\"}}",
-            WIDE_ATTRIBUTES - 1, WIDE_ATTRIBUTES - 1));
+            WIDE_ATTRIBUTES - 1,
+            WIDE_ATTRIBUTES - 1));
     client().performRequest(doc);
   }
 
