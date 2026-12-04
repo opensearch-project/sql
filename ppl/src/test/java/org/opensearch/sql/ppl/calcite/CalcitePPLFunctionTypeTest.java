@@ -37,6 +37,13 @@ public class CalcitePPLFunctionTypeTest extends CalcitePPLAbstractTest {
         "CONCAT function expects {[STRING]|[STRING,STRING]|[STRING,STRING,STRING]");
   }
 
+  // Review (Kai): datetime operands are cast to string, as before the #5886 checker.
+  @Test
+  public void testConcatAcceptsDatetime() {
+    getRelNode("source=EMP | eval x = concat(ENAME, '-', HIREDATE) | fields x");
+    getRelNode("source=EMP | eval x = concat_ws('-', ENAME, HIREDATE) | fields x");
+  }
+
   @Test
   public void testConcatWsWithWrongType() {
     getRelNode("source=EMP | eval x = concat_ws(',', ENAME, ENAME) | fields x");

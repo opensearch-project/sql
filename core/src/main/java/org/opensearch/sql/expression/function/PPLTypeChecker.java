@@ -185,16 +185,30 @@ public interface PPLTypeChecker {
     private static final int MAX_ARGS = 10;
     private final int min;
     private final SqlTypeFamily family;
+    // Families that are also accepted and then cast to {@code family} (e.g. datetime to string).
+    private final List<SqlTypeFamily> castable;
 
-    public PPLRepeatFamilyTypeChecker(int min, SqlTypeFamily family) {
+    public PPLRepeatFamilyTypeChecker(int min, SqlTypeFamily family, SqlTypeFamily... castable) {
       this.min = min;
       this.family = family;
+      this.castable = List.of(castable);
     }
 
     @Override
     public boolean checkOperandTypes(List<RelDataType> types) {
-      return types.size() >= min
-          && validateOperands(Collections.nCopies(types.size(), family), types);
+      if (types.size() < min) {
+        return false;
+      }
+      for (RelDataType type : types) {
+        boolean ok = validateOperands(List.of(family), List.of(type));
+        for (int i = 0; !ok && i < castable.size(); i++) {
+          ok = validateOperands(List.of(castable.get(i)), List.of(type));
+        }
+        if (!ok) {
+          return false;
+        }
+      }
+      return true;
     }
 
     @Override
@@ -556,8 +570,9 @@ public interface PPLTypeChecker {
   }
 
   /** A checker for a variadic function taking at least {@code min} operands of one family. */
-  static PPLRepeatFamilyTypeChecker repeat(int min, SqlTypeFamily family) {
-    return new PPLRepeatFamilyTypeChecker(min, family);
+  static PPLRepeatFamilyTypeChecker repeat(
+      int min, SqlTypeFamily family, SqlTypeFamily... castable) {
+    return new PPLRepeatFamilyTypeChecker(min, family, castable);
   }
 
   /**

@@ -1218,11 +1218,11 @@ public class PPLFuncImpTable {
       registerOperator(
           CONCAT,
           SqlLibraryOperators.CONCAT_FUNCTION,
-          PPLTypeChecker.repeat(1, SqlTypeFamily.CHARACTER));
+          PPLTypeChecker.repeat(1, SqlTypeFamily.CHARACTER, SqlTypeFamily.DATETIME));
       registerOperator(
           CONCAT_WS,
           SqlLibraryOperators.CONCAT_WS,
-          PPLTypeChecker.repeat(2, SqlTypeFamily.CHARACTER));
+          PPLTypeChecker.repeat(2, SqlTypeFamily.CHARACTER, SqlTypeFamily.DATETIME));
       registerOperator(REVERSE, SqlLibraryOperators.REVERSE);
       registerOperator(RIGHT, SqlLibraryOperators.RIGHT);
       registerOperator(LEFT, SqlLibraryOperators.LEFT);
