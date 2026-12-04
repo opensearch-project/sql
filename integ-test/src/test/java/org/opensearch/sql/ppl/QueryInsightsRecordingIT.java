@@ -13,6 +13,7 @@ import static org.opensearch.sql.util.QueryInsightsRecords.indicesOf;
 import static org.opensearch.sql.util.QueryInsightsRecords.isPpl;
 import static org.opensearch.sql.util.QueryInsightsRecords.measurement;
 import static org.opensearch.sql.util.QueryInsightsRecords.pplRecordFor;
+import static org.opensearch.sql.util.QueryInsightsRecords.readsIndex;
 import static org.opensearch.sql.util.QueryInsightsRecords.stringsOf;
 
 import java.util.Collections;
@@ -21,13 +22,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.opensearch.client.Request;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.ResponseException;
+import org.opensearch.sql.plugin.transport.PPLQueryAction;
 import org.opensearch.sql.util.QueryInsightsRecords;
 
 /**
@@ -300,11 +307,12 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
     JSONObject record = awaitPplRecord("qi_it_finished_left");
     JSONObject finished = QueryInsightsRecords.awaitFinishedQuery(client(), record.getString("id"));
     assertEquals("completed", finished.getString("status"));
-    // Live Queries lists the running query under its own task, <nodeId>:<taskId>; the finished
-    // entry must keep that id for the dashboard to follow.
+    // Live Queries lists the running query under its own task, <nodeId>:<taskId>, on the node that
+    // ran it; the finished entry must keep that id for the dashboard to follow. Its searches have
+    // ids of the same form on the same node, so the next test checks the id itself.
     assertTrue(
-        "finished query id " + finished.getString("id"),
-        finished.getString("id").matches("[^:]+:\\d+"));
+        "finished query id " + finished.getString("id") + ", node " + record.getString("node_id"),
+        finished.getString("id").matches(Pattern.quote(record.getString("node_id")) + ":\\d+"));
     // Its searches are in its entry, as Live Queries shows them, not listed alone.
     assertEquals(childSearchCountOf(record), childSearchCountOf(finished));
     assertTrue(childSearchCountOf(finished) >= 2);
@@ -314,6 +322,33 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
           "search listed on its own: " + entry,
           !isPpl(entry) && !Collections.disjoint(indicesOf(entry), joined));
     }
+  }
+
+  @Test
+  public void finishedQueryKeepsTheIdLiveQueriesListedItUnderWhileItRan() throws Exception {
+    QueryInsightsRecords.finishedQueries(client()); // the cache records nothing until first read
+    // Ten documents per search over a serial scan, so the query runs for a few seconds.
+    String index = "qi_it_finished_live";
+    AsyncPPLTestHelpers.createIndex(client(), index, 10_000);
+    String query =
+        "source="
+            + index
+            + " | streamstats count() as running_count | stats max(running_count) as total";
+
+    String liveId;
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<JSONObject> run = executor.submit(() -> executeQuery(query));
+      liveId = awaitLivePplQuery(index, run);
+      run.get(60, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    JSONObject record = awaitPplRecord(index);
+    JSONObject finished = QueryInsightsRecords.awaitFinishedQuery(client(), record.getString("id"));
+    // The id the dashboard followed while the query ran, which is its own task's.
+    assertEquals(liveId, finished.getString("id"));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -332,6 +367,31 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
 
   private static JSONObject awaitPplRecord(String index) throws Exception {
     return awaitRecord(pplRecordFor(index), "PPL record for " + index);
+  }
+
+  /**
+   * The id Live Queries lists the PPL query that reads {@code index} under while {@code run} runs
+   * it, as the dashboard reads it: the query's task, {@code <nodeId>:<taskId>}.
+   */
+  private static String awaitLivePplQuery(String index, Future<?> run) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < deadline) {
+      for (JSONObject live : QueryInsightsRecords.liveQueries(client())) {
+        JSONObject task = live.optJSONObject("coordinator_task");
+        // A PPL task is described by its query text.
+        if (task != null
+            && PPLQueryAction.NAME.equals(task.optString("action"))
+            && readsIndex(task.optString("description"), index)) {
+          assertEquals("its own task", task.getString("task_id"), live.getString("id"));
+          return live.getString("id");
+        }
+      }
+      assertFalse(
+          "the query ended before Live Queries listed it; index more documents", run.isDone());
+      Thread.sleep(50);
+    }
+    fail("Live Queries never listed the PPL query on " + index);
+    return null; // unreachable
   }
 
   private static void assertNoPplRecord(String index) throws Exception {

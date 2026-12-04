@@ -194,9 +194,15 @@ public final class QueryInsightsRecords {
 
   /** The PPL record of a query that reads {@code index} with {@code source=}. */
   public static Predicate<JSONObject> pplRecordFor(String index) {
+    return record -> isPpl(record) && readsIndex(record.optString("query_text"), index);
+  }
+
+  /** Whether PPL text, such as a record's query text, reads {@code index} with {@code source=}. */
+  public static boolean readsIndex(String text, String index) {
     // Bounded on both sides, so qi_it_barrier_1 does not match source=qi_it_barrier_10.
-    Pattern source = Pattern.compile("(?<![\\w-])source=" + Pattern.quote(index) + "(?![\\w-])");
-    return record -> isPpl(record) && source.matcher(record.optString("query_text")).find();
+    return Pattern.compile("(?<![\\w-])source=" + Pattern.quote(index) + "(?![\\w-])")
+        .matcher(text)
+        .find();
   }
 
   public static boolean isPpl(JSONObject record) {
@@ -226,6 +232,13 @@ public final class QueryInsightsRecords {
     request.addParameter("use_finished_cache", "true");
     JSONObject response = new JSONObject(getResponseBody(client.performRequest(request)));
     return select(response.optJSONArray("finished_queries"), record -> true);
+  }
+
+  /** The queries Live Queries lists as running, each under its root task's id. */
+  public static List<JSONObject> liveQueries(RestClient client) throws IOException {
+    Request request = new Request("GET", "/_insights/live_queries");
+    JSONObject response = new JSONObject(getResponseBody(client.performRequest(request)));
+    return select(response.optJSONArray("live_queries"), record -> true);
   }
 
   /**
