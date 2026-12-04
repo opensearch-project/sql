@@ -292,7 +292,9 @@ public class OpenSearchRequestBuilder {
     // Besides, there may be cases when the existing requestedTotalSize does not satisfy the
     // new limit and offset. E.g. for `head 11 | head 10 from 2`, the new requested total size
     // is 9. We need to adjust it accordingly.
-    int newRequestedTotalSize = Math.min(limit, requestedTotalSize - offset);
+    // When the offset is past what the earlier limit left (`head 1 | head 6 from 2`), nothing is
+    // left to return, so the size is 0 rather than negative.
+    int newRequestedTotalSize = Math.max(0, Math.min(limit, requestedTotalSize - offset));
     // If there are multiple offset, we aggregate the offset
     // E.g. for `head 10 from 1 | head 5 from 2` equals to `head 5 from 3`
     int newStartFrom = startFrom + offset;

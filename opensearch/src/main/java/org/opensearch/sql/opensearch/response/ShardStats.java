@@ -66,6 +66,29 @@ public record ShardStats(
     return !timedOut && failed == 0 && missing() == 0;
   }
 
+  /**
+   * The warning for a search still running, once some of its shards have failed or had no copy to
+   * search; empty if none has. The final response reports them again from its own counts.
+   */
+  public static Optional<Warning> whileRunning(int total, int unavailable) {
+    if (unavailable <= 0) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new Warning(
+            Warning.TYPE_PARTIAL_RESULT,
+            String.format(
+                Locale.ROOT,
+                "Results are partial: %d of %d shards did not return data.",
+                unavailable,
+                total),
+            String.format(
+                Locale.ROOT,
+                "_shards: total %d, failed or unavailable %d; the search is still running",
+                total,
+                unavailable)));
+  }
+
   /** The warning to attach, or empty when the search covered every shard. */
   public Optional<Warning> toWarning() {
     if (isComplete()) {

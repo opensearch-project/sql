@@ -273,7 +273,7 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
     // `Project($1, $0) -> Sort(sort0=[1]) -> Project($1, $0) -> Aggregate(group={0},...)...`
     // We don't support pushing down the duplicated project here otherwise it will cause dead-loop.
     // `ProjectMergeRule` will help merge the duplicated projects.
-    if (this.getPushDownContext().containsDigest(newSchema.getFieldNames())) return null;
+    if (this.getPushDownContext().containsProjectDigest(newSchema.getFieldNames())) return null;
 
     // Projection may alter indicies in the collations.
     // E.g. When sorting age
@@ -415,7 +415,12 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
                           OpenSearchDataType.of(
                               OpenSearchTypeFactory.convertRelDataTypeToExprType(
                                   field.getType()))));
-      AggSpec aggSpec = AggSpec.create(extendedTypeMapping, bucketNames, builderAndParser);
+      AggSpec aggSpec =
+          AggSpec.create(
+              extendedTypeMapping,
+              bucketNames,
+              builderAndParser,
+              AggregateAnalyzer.mergesInAnyOrder(aggregate, project));
       // AggPushDownAction is lazily materialized by AggSpec.buildAction() and then this action
       // will materialize agg request builder.
       // The AGGREGATION pushdown operation in PushDownContext remains a no-op marker here.
@@ -433,6 +438,12 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
 
   public AbstractRelNode pushDownLimit(LogicalSort sort, Integer limit, Integer offset) {
     try {
+      LimitDigest digest = new LimitDigest(limit, offset);
+      if (pushDownContext.containsDigestOnTop(digest)) {
+        // The same limit is already the last pushdown. With an offset, the aggregate branch keeps
+        // the sort above the new scan, so without this the rule would match again forever.
+        return null;
+      }
       if (pushDownContext.isAggregatePushed()) {
         int totalSize = limit + offset;
         AggSpec aggSpec = pushDownContext.getAggSpec();
@@ -460,14 +471,9 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
         } else {
           action = (OSRequestBuilderAction) requestBuilder -> {};
         }
-        newScan.pushDownContext.add(PushDownType.LIMIT, new LimitDigest(limit, offset), action);
+        newScan.pushDownContext.add(PushDownType.LIMIT, digest, action);
         return offset > 0 ? sort.copy(sort.getTraitSet(), List.of(newScan)) : newScan;
       } else {
-        LimitDigest digest = new LimitDigest(limit, offset);
-        if (pushDownContext.containsDigestOnTop(digest)) {
-          // avoid stack overflow
-          return null;
-        }
         CalciteLogicalIndexScan newScan = this.copyWithNewSchema(getRowType());
         newScan.pushDownContext.add(
             PushDownType.LIMIT,

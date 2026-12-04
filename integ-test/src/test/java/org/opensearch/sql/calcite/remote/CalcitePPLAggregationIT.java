@@ -36,6 +36,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.opensearch.client.Request;
+import org.opensearch.client.ResponseException;
 import org.opensearch.sql.common.utils.StringUtils;
 import org.opensearch.sql.exception.SemanticCheckException;
 import org.opensearch.sql.ppl.PPLIntegTestCase;
@@ -1251,6 +1252,77 @@ public class CalcitePPLAggregationIT extends PPLIntegTestCase {
             String.format("source=%s | stats distinct_count(state) by gender", TEST_INDEX_BANK));
     verifySchema(actual, schema("gender", "string"), schema("distinct_count(state)", "bigint"));
     verifyDataRows(actual, rows(3, "F"), rows(4, "M"));
+  }
+
+  @Test
+  public void testPlannerRuleCallLimit() throws IOException {
+    String query = String.format("source=%s | stats count() as c by gender", TEST_INDEX_BANK);
+    try {
+      updateClusterSettings(
+          new ClusterSetting(TRANSIENT, "plugins.calcite.planner.rule_call_limit", "1"));
+
+      // truncate (the default) still answers when a complete plan was found in time, or fails
+      // with the limit error when it wasn't. It never fails some other way.
+      try {
+        verifyDataRows(executeQuery(query), rows(3, "F"), rows(4, "M"));
+      } catch (ResponseException e) {
+        verifyErrorMessageContains(e, "Query planning exceeded 1 rule calls");
+      }
+
+      updateClusterSettings(
+          new ClusterSetting(
+              TRANSIENT, "plugins.calcite.planner.rule_call_limit_enforcement", "reject"));
+      Throwable error = assertThrowsWithReplace(RuntimeException.class, () -> executeQuery(query));
+      verifyErrorMessageContains(error, "Query planning exceeded 1 rule calls");
+      verifyErrorMessageContains(error, "\"status\": 400");
+    } finally {
+      updateClusterSettings(
+          new ClusterSetting(TRANSIENT, "plugins.calcite.planner.rule_call_limit", null));
+      updateClusterSettings(
+          new ClusterSetting(
+              TRANSIENT, "plugins.calcite.planner.rule_call_limit_enforcement", null));
+    }
+    verifyDataRows(executeQuery(query), rows(3, "F"), rows(4, "M"));
+  }
+
+  @Test
+  public void testHeadWithOffsetAfterGlobalStatsPlans() throws IOException {
+    // Used to loop in the Volcano planner until the node ran out of heap: limit pushdown over an
+    // aggregate with an offset kept the sort above the new scan and pushed the same limit again.
+    JSONObject actual =
+        executeQuery(
+            String.format("source=%s | stats avg(balance) as a | head 1 from 1", TEST_INDEX_BANK));
+    verifySchema(actual, schema("a", "double"));
+    verifyDataRows(actual);
+
+    actual =
+        executeQuery(
+            String.format(
+                "source=%s | stats count() as c by gender | head 1 from 1", TEST_INDEX_BANK));
+    verifyDataRows(actual, rows(4, "M"));
+  }
+
+  @Test
+  public void testStackedStatsWithCountDistinctPlans() throws IOException {
+    // Used to loop in the Volcano planner until the node ran out of heap: the duplicate project
+    // pushdown guard never matched, so project pushdown over an aggregate-pushed scan kept
+    // producing
+    // new scans.
+    JSONObject actual =
+        executeQuery(
+            String.format(
+                "source=%s | stats dc(age) as a1, max(age) as a2 by age"
+                    + " | stats dc(a2) as a3 by a2, a1",
+                TEST_INDEX_BANK));
+    verifySchema(actual, schema("a3", "bigint"), schema("a2", "int"), schema("a1", "bigint"));
+    verifyDataRows(
+        actual,
+        rows(1, 28, 1),
+        rows(1, 32, 1),
+        rows(1, 33, 1),
+        rows(1, 34, 1),
+        rows(1, 36, 1),
+        rows(1, 39, 1));
   }
 
   @Test

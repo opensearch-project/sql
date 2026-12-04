@@ -131,6 +131,29 @@ curl -sS -H 'Content-Type: application/json' \
 -d '{"transient" : {"plugins.query.async.max_retained_jobs" : 100}}'
 ```
 
+## plugins.query.async.batched_reduce_size
+
+### Version
+
+3.11
+
+### Description
+
+This setting controls how many shard results the coordinating node collects before it merges them, for an asynchronous PPL query whose aggregation runs entirely in OpenSearch (other than a `stats count()` alone, which uses the hit count). Each merge is a running result that the query returns while it is still running. A smaller value gives more frequent running results and takes more merges on the coordinating node. Synchronous queries and other asynchronous queries are not affected.
+
+The coordinating node merges in the order the shards respond, so this applies only when every aggregation gives the same result in any merge order: `count`, `distinct_count`, `min` and `max` of numeric and date fields, and `sum` and `avg` of integer fields, with or without `by`. Other aggregations, such as `percentile` (an approximation that depends on the merge order), `sum` or `avg` of floating-point values, and `stddev` or `var`, are merged as in a synchronous query: they return no running result, and their final result is the same as the synchronous one. One limitation: OpenSearch adds up `sum` and `avg` as floating-point numbers, so an integer sum is exact only while it stays below 2^53 (about 9×10^15). When a sum of integer values grows past that, the final result of an asynchronous query can differ from the synchronous one in its last digits, and between runs. Set this setting below 2 if such sums must match exactly.
+1. The default value is 5. A value below 2 turns running results of aggregations off, and the search uses OpenSearch's default.
+2. This setting is node scope.
+3. This setting can be updated dynamically. A new value applies to the next query.
+
+### Example
+
+```bash ignore
+curl -sS -H 'Content-Type: application/json' \
+-X PUT localhost:9200/_plugins/_query/settings \
+-d '{"transient" : {"plugins.query.async.batched_reduce_size" : 10}}'
+```
+
 ## plugins.query.memory_limit
 
 ### Version
@@ -275,6 +298,29 @@ Expected output:
 }
 ```
   
+## plugins.calcite.planner.rule_call_limit
+
+### Version
+
+3.10
+
+### Description
+
+The maximum number of planner rule calls while optimizing one query. It stops planner rules that don't converge from running until the node runs out of memory. Most queries use under a few thousand rule calls; queries with many joins can use more. The default is 100000, and `0` disables the limit. The setting is dynamic.
+
+## plugins.calcite.planner.rule_call_limit_enforcement
+
+### Version
+
+3.10
+
+### Description
+
+What happens when a query reaches `plugins.calcite.planner.rule_call_limit`. The setting is dynamic.
+
+- `truncate` (default): stop optimizing and run the cheapest plan found so far. The query returns the same results, though the plan may be less efficient. If no complete plan was found yet, the query fails with a rule call limit error.
+- `reject`: fail the query with a 400 error that names the limit.
+
 ## plugins.ppl.syntax.legacy.preferred
 
 ### Version

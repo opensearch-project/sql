@@ -61,6 +61,7 @@ import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.commons.lang3.tuple.Pair;
 import org.opensearch.script.Script;
 import org.opensearch.search.aggregations.AggregationBuilder;
@@ -209,6 +210,48 @@ public class AggregateAnalyzer {
           ? rowType.getFieldNames().get(index)
           : project.getRowType().getFieldNames().get(index);
     }
+  }
+
+  /**
+   * Whether merging the shard results of this aggregation in batches, in any order, gives the same
+   * result as merging them all at once. A t-digest (percentile) depends on the merge order, a
+   * floating-point sum can differ in its last digits, and top hits break ties by the position of a
+   * result in the merge. An integer sum is exact only while it stays below 2^53; above that, it is
+   * accepted here and the docs state that its last digits can differ from a synchronous query.
+   */
+  public static boolean mergesInAnyOrder(Aggregate aggregate, @Nullable Project project) {
+    if (project != null
+        && aggregate.getGroupSet().asList().stream()
+            .anyMatch(i -> isAutoDateSpan(project.getProjects().get(i)))) {
+      return false;
+    }
+    List<RelDataTypeField> inputFields =
+        (project != null ? project : aggregate.getInput()).getRowType().getFieldList();
+    return aggregate.getAggCallList().stream()
+        .allMatch(
+            call -> {
+              if (call.isDistinct()) {
+                return call.getAggregation().kind == SqlKind.COUNT;
+              }
+              if (call.getAggregation() == PPLBuiltinOperators.CHECKED_LONG_SUM) {
+                return true;
+              }
+              return switch (call.getAggregation().kind) {
+                case COUNT -> true;
+                case MIN, MAX ->
+                    supportsMaxMinAggregation(
+                        OpenSearchTypeFactory.convertRelDataTypeToExprType(
+                            inputFields.get(call.getArgList().getFirst()).getType()));
+                case SUM, AVG ->
+                    SqlTypeName.INT_TYPES.contains(
+                        inputFields.get(call.getArgList().getFirst()).getType().getSqlTypeName());
+                case OTHER_FUNCTION ->
+                    BuiltinFunctionName.ofAggregation(call.getAggregation().getName())
+                        .filter(name -> name == BuiltinFunctionName.DISTINCT_COUNT_APPROX)
+                        .isPresent();
+                default -> false;
+              };
+            });
   }
 
   // TODO: should we support filter aggregation? For PPL, we don't have filter in stats command

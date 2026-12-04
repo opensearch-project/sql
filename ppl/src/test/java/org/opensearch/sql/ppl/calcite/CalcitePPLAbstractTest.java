@@ -125,6 +125,9 @@ public class CalcitePPLAbstractTest {
     return root;
   }
 
+  /** The plan context used by the last {@link #runWithProductionRunner} call. */
+  protected CalcitePlanContext lastProductionContext;
+
   /**
    * Plan the query, then prepare and run it through the production runner ({@link
    * org.opensearch.sql.calcite.utils.CalciteToolsHelper.OpenSearchRelRunners}), which runs the
@@ -132,6 +135,7 @@ public class CalcitePPLAbstractTest {
    */
   public int runWithProductionRunner(String ppl) {
     CalcitePlanContext context = createBuilderContext();
+    lastProductionContext = context;
     Query query = (Query) plan(pplParser, ppl);
     planTransformer.analyze(query.getPlan(), context);
     RelNode root = CalciteToolsHelper.optimize(context.relBuilder.build(), context);

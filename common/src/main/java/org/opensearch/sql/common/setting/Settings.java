@@ -47,6 +47,9 @@ public abstract class Settings {
     CALCITE_PUSHDOWN_ROWCOUNT_ESTIMATION_FACTOR(
         "plugins.calcite.pushdown.rowcount.estimation.factor"),
     CALCITE_SUPPORT_ALL_JOIN_TYPES("plugins.calcite.all_join_types.allowed"),
+    CALCITE_PLANNER_RULE_CALL_LIMIT("plugins.calcite.planner.rule_call_limit"),
+    CALCITE_PLANNER_RULE_CALL_LIMIT_ENFORCEMENT(
+        "plugins.calcite.planner.rule_call_limit_enforcement"),
 
     /** Query Settings. */
     FIELD_TYPE_TOLERANCE("plugins.query.field_type_tolerance"),
@@ -56,6 +59,7 @@ public abstract class Settings {
     QUERY_MEMORY_LIMIT("plugins.query.memory_limit"),
     QUERY_SIZE_LIMIT("plugins.query.size_limit"),
     QUERY_ASYNC_MAX_RETAINED_JOBS("plugins.query.async.max_retained_jobs"),
+    QUERY_ASYNC_BATCHED_REDUCE_SIZE("plugins.query.async.batched_reduce_size"),
     QUERY_PRUNING_ENABLED("plugins.query.pruning.enabled"),
     MAX_EXPRESSION_DEPTH("plugins.query.max_expression_depth"),
     DESERIALIZATION_MAX_DEPTH("plugins.query.deserialization.max_depth"),

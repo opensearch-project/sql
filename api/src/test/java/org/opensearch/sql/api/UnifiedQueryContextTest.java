@@ -13,6 +13,7 @@ import static org.opensearch.sql.common.setting.Settings.Key.*;
 
 import org.junit.Test;
 import org.opensearch.sql.calcite.SysLimit;
+import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.executor.QueryType;
 
 public class UnifiedQueryContextTest extends UnifiedQueryTestBase {
@@ -31,7 +32,12 @@ public class UnifiedQueryContextTest extends UnifiedQueryTestBase {
     assertNotNull("Settings should be created", context.getSettings());
     assertEquals(
         "Settings should have unlimited subsearch limits for clean logical plans",
-        new SysLimit(SysLimit.DEFAULT.querySizeLimit(), 0, 0),
+        new SysLimit(
+            SysLimit.DEFAULT.querySizeLimit(),
+            0,
+            0,
+            new RuleCallLimit.Budget(
+                RuleCallLimit.DEFAULT_LIMIT, RuleCallLimit.Enforcement.TRUNCATE)),
         SysLimit.fromSettings(context.getSettings()));
     assertEquals(
         "PPL_REX_MAX_MATCH_LIMIT default should be 10",

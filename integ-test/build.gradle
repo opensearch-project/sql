@@ -530,6 +530,17 @@ testClusters {
         // Only /_cluster/health is registered; pin the allow-list to it for the rest ITs.
         setting 'plugins.ppl.rest.allowed_endpoints', '/_cluster/health'
     }
+    // Dedicated single-node cluster for the async PPL ITs, which depend on timing and so run apart
+    // from the other ITs' indices and settings. Same as integTest's cluster: AsyncPPLIT re-runs a
+    // sample of the calcite.remote ITs, which need the geospatial plugin and the REST allow-list.
+    asyncIntegTest {
+        testDistribution = 'archive'
+        plugin(getJobSchedulerPlugin())
+        plugin(getGeoSpatialPlugin())
+        plugin ":opensearch-sql-plugin"
+        setting "plugins.query.datasources.encryption.masterkey", "1234567812345678"
+        setting 'plugins.ppl.rest.allowed_endpoints', '/_cluster/health'
+    }
     // Dedicated two-node cluster for exercising owner-node routing on QueryJobId responses.
     asyncMultiNodeIT {
         testDistribution = 'archive'
@@ -854,6 +865,34 @@ task integJdbcTest(type: RestIntegTestTask) {
     }
 }
 
+// The async PPL ITs, except the two-node routing IT, run here instead of in integTest, so CI runs them
+// in their own job.
+task asyncIntegTest(type: RestIntegTestTask) {
+    useCluster testClusters.asyncIntegTest
+
+    dependsOn ':opensearch-sql-plugin:bundlePlugin'
+
+    // The same properties as integTest, which ran these tests before.
+    systemProperty 'tests.required.plugins', 'opensearch-geospatial'
+    systemProperty 'calcite.debug', 'false'
+    systemProperty 'org.codehaus.janino.source_debugging.enable', 'false'
+    systemProperty 'org.codehaus.janino.source_debugging.dir', calciteCodegen
+    systemProperty 'tests.security.manager', 'false'
+    systemProperty 'project.root', project.projectDir.absolutePath
+    systemProperty "https", System.getProperty("https")
+    systemProperty "user", System.getProperty("user")
+    systemProperty "password", System.getProperty("password")
+    systemProperty 'defaultQuerySizeLimit', '10000'
+    doFirst {
+        systemProperty 'cluster.debug', getDebug()
+    }
+
+    filter {
+        includeTestsMatching 'org.opensearch.sql.ppl.AsyncPPL*IT'
+        excludeTestsMatching 'org.opensearch.sql.ppl.AsyncPPLMultiNodeRoutingIT'
+    }
+}
+
 task asyncMultiNodeIT(type: RestIntegTestTask) {
     useCluster testClusters.asyncMultiNodeIT
 
@@ -875,10 +914,9 @@ task asyncMultiNodeIT(type: RestIntegTestTask) {
     }
 }
 
-// Wire the two-node routing IT into the default verification path so CI runs it alongside the
-// single-node integTest. Without this, AsyncPPLMultiNodeRoutingIT is excluded from `integTest`
-// (needs a 2-node cluster) and would never actually run.
-check.dependsOn asyncMultiNodeIT
+// Both async tasks are part of `check`, so `./gradlew build` runs them. CI runs them in its own
+// "async" job and skips them in the unit job.
+check.dependsOn asyncIntegTest, asyncMultiNodeIT
 
 task workerPoolSaturationIT(type: RestIntegTestTask) {
     useCluster testClusters.workerPoolSaturationIT
@@ -1155,8 +1193,8 @@ integTest {
     exclude 'org/opensearch/sql/doctest/**/*IT.class'
     exclude 'org/opensearch/sql/correctness/**'
 
-    // Run on dedicated two-node cluster via :integ-test:asyncMultiNodeIT.
-    exclude 'org/opensearch/sql/ppl/AsyncPPLMultiNodeRoutingIT.class'
+    // Run via :integ-test:asyncIntegTest, and the two-node routing IT via :integ-test:asyncMultiNodeIT.
+    exclude 'org/opensearch/sql/ppl/AsyncPPL*IT.class'
     // Runs on the dedicated workerPoolSaturationIT cluster.
     exclude 'org/opensearch/sql/ppl/WorkerPoolSaturationIT.class'
 
