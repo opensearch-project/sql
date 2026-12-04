@@ -15,7 +15,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
-import lombok.RequiredArgsConstructor;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.opensearch.sql.ast.expression.Field;
 import org.opensearch.sql.ast.expression.Not;
@@ -47,14 +46,21 @@ import org.opensearch.sql.sql.parser.AstStatementBuilder;
 import org.opensearch.sql.sql.parser.context.QuerySpecification;
 
 /** SQL query parser that produces {@link UnresolvedPlan} using the V2 ANTLR grammar. */
-@RequiredArgsConstructor
 public class SqlV2QueryParser implements UnifiedQueryParser<UnresolvedPlan> {
 
   /** Settings containing execution limits and feature flags used by AST builders. */
   private final Settings settings;
 
   /** Reusable ANTLR-based SQL syntax parser. Stateless and thread-safe. */
-  private final SQLSyntaxParser syntaxParser = new SQLSyntaxParser();
+  private final SQLSyntaxParser syntaxParser;
+
+  /**
+   * @param settings cluster settings for the AST builders and the parser's nesting limit
+   */
+  public SqlV2QueryParser(Settings settings) {
+    this.settings = settings;
+    this.syntaxParser = new SQLSyntaxParser(settings);
+  }
 
   @Override
   public UnresolvedPlan parse(String query) {
