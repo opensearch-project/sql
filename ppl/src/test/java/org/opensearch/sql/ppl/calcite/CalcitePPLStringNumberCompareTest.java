@@ -51,4 +51,24 @@ public class CalcitePPLStringNumberCompareTest extends CalcitePPLAbstractTest {
   public void testDoubleFieldNonNumericStringStillPlans() {
     getRelNode("source=EMP | eval d = cast(SAL as double) | where d > 'abc' and d < 3");
   }
+
+  // Review (Kai): exponent strings have a negative BigDecimal scale and huge values overflow the
+  // exact literal's type; both must keep the DOUBLE path.
+  @Test
+  public void testExponentAndHugeStringLiteralsPlan() {
+    getRelNode("source=EMP | where EMPNO < '1e5'");
+    getRelNode("source=EMP | where SAL > '1.5e3'");
+    getRelNode("source=EMP | eval d = cast(SAL as double) | where d > '1e3' and d < 5000");
+    getRelNode("source=EMP | where SAL > '1234567890123456789012345678901234567890'");
+    getRelNode("source=EMP | where SAL > '1e999999999'");
+  }
+
+  @Test
+  public void testHugeStringLiteralIsNotTypedBigint() {
+    String plan =
+        org.apache.calcite.plan.RelOptUtil.toString(
+            getRelNode("source=EMP | where EMPNO > '1234567890123456789012345678901234567890'"));
+    org.junit.Assert.assertFalse(
+        plan, plan.contains("1234567890123456789012345678901234567890:BIGINT"));
+  }
 }

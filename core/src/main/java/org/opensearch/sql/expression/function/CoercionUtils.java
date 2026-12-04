@@ -120,7 +120,17 @@ public final class CoercionUtils {
       return null;
     }
     try {
-      return new BigDecimal(literal.getValueAs(String.class));
+      BigDecimal value = new BigDecimal(literal.getValueAs(String.class));
+      // Exponent strings ('1e3') have a negative scale, which DECIMAL cannot hold: write them out.
+      if (value.scale() < 0) {
+        if (value.precision() - value.scale() > 18) {
+          return null; // also keeps '1e999999999' from being expanded
+        }
+        value = value.setScale(0, java.math.RoundingMode.UNNECESSARY);
+      }
+      // A value beyond a long is typed BIGINT by makeExactLiteral and read wrongly: keep the
+      // DOUBLE path.
+      return value.precision() <= 18 ? value : null;
     } catch (NumberFormatException e) {
       return null;
     }
