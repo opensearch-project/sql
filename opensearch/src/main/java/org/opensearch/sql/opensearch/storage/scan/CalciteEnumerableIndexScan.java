@@ -37,7 +37,9 @@ import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
 import org.opensearch.sql.opensearch.storage.OpenSearchIndex;
+import org.opensearch.sql.opensearch.storage.scan.context.AggSpec;
 import org.opensearch.sql.opensearch.storage.scan.context.PushDownContext;
+import org.opensearch.sql.opensearch.storage.scan.context.SinglePageDateHistogram;
 import org.opensearch.sql.opensearch.util.OpenSearchRelOptUtil;
 
 /** The physical relational operator representing a scan of an OpenSearchIndex type. */
@@ -146,25 +148,50 @@ public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
             : osIndex.getSettings().getSettingValue(Settings.Key.QUERY_ASYNC_BATCHED_REDUCE_SIZE);
     // These rows are the result, so a merge of some shards' aggregations is a running result.
     // Timewrap reshapes the rows at the end. Batched merges must not change the final result.
-    if (batchedReduceSize != null
-        && batchedReduceSize >= 2
-        && pushDownContext.isAggregatePushed()
-        && pushDownContext.getAggSpec() != null
-        && pushDownContext.getAggSpec().isMergesInAnyOrder()
-        && !TimewrapPivot.isTimewrap()) {
+    boolean mergeEarly =
+        batchedReduceSize != null
+            && batchedReduceSize >= 2
+            && pushDownContext.isAggregatePushed()
+            && pushDownContext.getAggSpec() != null
+            && pushDownContext.getAggSpec().isMergesInAnyOrder()
+            && !TimewrapPivot.isTimewrap();
+    PushDownContext context = mergeEarly ? singlePageHistogram() : pushDownContext;
+    if (mergeEarly) {
       PartialAggregation aggregation =
           new PartialAggregation(batchedReduceSize, osIndex.getMaxBuckets(), getRowType());
       progress.reduceInto(aggregation);
       tracker.get().partialRows().interim(aggregation::snapshot);
     }
-    return scan(progress);
+    return scan(progress, context);
+  }
+
+  /**
+   * A composite grouped only by a date histogram that is sure to fit in one page, such as a time
+   * chart over a bounded range, is sent as one {@code date_histogram} search instead: same buckets,
+   * but its shard results are merged as they arrive, so every bucket grows while it runs.
+   */
+  private PushDownContext singlePageHistogram() {
+    AggSpec spec = pushDownContext.getAggSpec();
+    if (!spec.isCompositeAggregation()
+        || !SinglePageDateHistogram.fits(
+            pushDownContext.createRequestBuilder().getSourceBuilder())) {
+      return pushDownContext;
+    }
+    PushDownContext context = pushDownContext.clone();
+    context.setAggSpec(spec.withDateHistogram());
+    return context;
   }
 
   public Enumerable<@Nullable Object> scan(@Nullable SourceProgress progress) {
+    return scan(progress, pushDownContext);
+  }
+
+  private Enumerable<@Nullable Object> scan(
+      @Nullable SourceProgress progress, PushDownContext context) {
     return new AbstractEnumerable<>() {
       @Override
       public Enumerator<Object> enumerator() {
-        OpenSearchRequestBuilder requestBuilder = pushDownContext.createRequestBuilder();
+        OpenSearchRequestBuilder requestBuilder = context.createRequestBuilder();
         return new OpenSearchIndexEnumerator(
             osIndex.getClient(),
             getRowType().getFieldNames(),

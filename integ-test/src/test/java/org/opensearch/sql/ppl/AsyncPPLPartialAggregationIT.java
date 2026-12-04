@@ -11,7 +11,9 @@ import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.postPpl;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Assert;
@@ -78,6 +80,65 @@ public class AsyncPPLPartialAggregationIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void aHistogramThatFitsInOnePageGrowsEveryBucketWhileRunning() throws Exception {
+    // One doc a minute from 2023-11-14T22:13:20Z: about 70 days, so 72 daily buckets at most.
+    String query =
+        SLOW
+            + " | where t >= '2023-11-14 00:00:00' and t <= '2024-02-01 00:00:00'"
+            + " | stats count() as c by span(t, 1d) as day";
+    JSONObject sync = sync(query);
+    for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+      List<JSONObject> running = new ArrayList<>();
+      assertMatchesSync(sync, run(query, running));
+      Map<String, Long> finalCounts = new HashMap<>();
+      for (int i = 0; i < rows(sync).length(); i++) {
+        JSONArray row = rows(sync).getJSONArray(i);
+        finalCounts.put(row.getString(1), row.getLong(0));
+      }
+      boolean sawMerge = false;
+      for (JSONObject response : running) {
+        if (rows(response).length() == 0) {
+          continue;
+        }
+        Assert.assertEquals(sync.getJSONArray("schema").toString(), schema(response));
+        int partial = 0;
+        for (int i = 0; i < rows(response).length(); i++) {
+          JSONArray row = rows(response).getJSONArray(i);
+          Long full = finalCounts.get(row.getString(1));
+          Assert.assertNotNull("unknown bucket " + row, full);
+          Assert.assertTrue(row + " exceeds " + full, row.getLong(0) <= full);
+          partial += row.getLong(0) < full ? 1 : 0;
+        }
+        // A merge of some shards counts part of every day. A prefix of the final rows, which a
+        // poll can also see, counts all of the first days and none of the rest.
+        sawMerge |= partial > rows(sync).length() / 2;
+      }
+      if (sawMerge) {
+        return;
+      }
+    }
+    Assert.fail("no running response of " + ATTEMPTS + " runs counted part of every bucket");
+  }
+
+  @Test
+  public void aHistogramWithoutBoundsStaysPagedAndReturnsOnlyFinalRows() throws Exception {
+    String query = SLOW + " | stats count() as c by span(t, 1d) as day";
+    JSONObject sync = sync(query);
+    List<JSONObject> running = new ArrayList<>();
+    assertMatchesSync(sync, run(query, running));
+    // Without bounds it stays a paged composite: no running counts, only final rows. A poll can
+    // see the final page while its rows are being added, so a running response is a prefix.
+    for (JSONObject response : running) {
+      JSONArray rows = rows(response);
+      for (int i = 0; i < rows.length(); i++) {
+        Assert.assertTrue(
+            "running row " + i + " must be final: " + rows.get(i),
+            rows(sync).getJSONArray(i).similar(rows.getJSONArray(i)));
+      }
+    }
+  }
+
+  @Test
   public void turningTheMergeOffReturnsNoRowsUntilDone() throws Exception {
     String key = Key.QUERY_ASYNC_BATCHED_REDUCE_SIZE.getKeyValue();
     updateClusterSettings(new SQLIntegTestCase.ClusterSetting("persistent", key, "0"));
@@ -139,7 +200,8 @@ public class AsyncPPLPartialAggregationIT extends PPLIntegTestCase {
         "{\"settings\":{\"number_of_shards\":"
             + SHARDS
             + ",\"number_of_replicas\":0,\"requests.cache.enable\":false},\"mappings\":{\"properties\":{\"n\":{\"type\":\"long\"},"
-            + "\"d\":{\"type\":\"double\"},\"k\":{\"type\":\"keyword\"}}}}");
+            + "\"d\":{\"type\":\"double\"},\"k\":{\"type\":\"keyword\"},"
+            + "\"t\":{\"type\":\"date\"}}}}");
     client().performRequest(create);
     int chunk = 10_000;
     for (int offset = 0; offset < DOCS; offset += chunk) {
@@ -152,7 +214,9 @@ public class AsyncPPLPartialAggregationIT extends PPLIntegTestCase {
             .append((i * 7919L % DOCS) / 100.0)
             .append(",\"k\":\"k")
             .append(i % 300)
-            .append("\"}\n");
+            .append("\",\"t\":")
+            .append(1_700_000_000_000L + i * 60_000L)
+            .append("}\n");
       }
       Request request =
           new Request(

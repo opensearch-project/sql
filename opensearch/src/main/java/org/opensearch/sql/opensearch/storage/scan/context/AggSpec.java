@@ -247,6 +247,24 @@ public final class AggSpec {
         mergesInAnyOrder);
   }
 
+  /** Sends a composite grouped only by a date histogram as a {@code date_histogram}. */
+  public AggSpec withDateHistogram() {
+    if (kind != AggKind.COMPOSITE) {
+      return this;
+    }
+    return new AggSpec(
+        baseBuilderAndParser,
+        extendedTypeMapping,
+        initialBucketNames,
+        scriptCount,
+        AggKind.DATE_HISTOGRAM,
+        inferLimitPushdownMode(AggKind.DATE_HISTOGRAM),
+        replaceOperations(
+            PushDownType.AGGREGATION, "date_histogram", AggPushDownAction::pushDownAsDateHistogram),
+        null,
+        mergesInAnyOrder);
+  }
+
   public AggPushDownAction buildAction() {
     AggPushDownAction action =
         new AggPushDownAction(
