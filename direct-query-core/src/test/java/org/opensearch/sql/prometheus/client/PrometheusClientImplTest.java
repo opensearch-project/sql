@@ -18,9 +18,13 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URI;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -34,7 +38,9 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.prometheus.exception.PrometheusClientException;
+import org.opensearch.sql.prometheus.utils.PrometheusClientUtils;
 
 /*
  * @opensearch.experimental
@@ -1223,5 +1229,27 @@ public class PrometheusClientImplTest {
 
     assertNotNull(result);
     assertTrue(result.isEmpty());
+  }
+
+  @Test
+  public void testQueryTimesOutWhenExceedingConfiguredTimeout() {
+    Settings mockSettings = mock(Settings.class);
+    when(mockSettings.getSettingValue(Settings.Key.DATASOURCES_URI_HOSTS_DENY_LIST))
+        .thenReturn(Collections.emptyList());
+    OkHttpClient timeoutClient =
+        PrometheusClientUtils.getHttpClient(
+            Map.of(PrometheusClientUtils.PROMETHEUS_TIMEOUT, "200ms"), mockSettings);
+    PrometheusClientImpl slowClient =
+        new PrometheusClientImpl(
+            timeoutClient,
+            URI.create(String.format("http://localhost:%s", mockWebServer.getPort())));
+
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setHeadersDelay(1, TimeUnit.SECONDS)
+            .setBody("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"));
+
+    assertThrows(
+        InterruptedIOException.class, () -> slowClient.query("up", 1609459200L, null, null));
   }
 }

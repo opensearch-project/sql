@@ -70,6 +70,7 @@ public abstract class Settings {
     DATASOURCES_URI_HOSTS_DENY_LIST("plugins.query.datasources.uri.hosts.denylist"),
     DATASOURCES_LIMIT("plugins.query.datasources.limit"),
     DATASOURCES_ENABLED("plugins.query.datasources.enabled"),
+    DATASOURCES_PROMETHEUS_TIMEOUT("plugins.query.datasources.prometheus.timeout"),
 
     METRICS_ROLLING_WINDOW("plugins.query.metrics.rolling_window"),
     METRICS_ROLLING_INTERVAL("plugins.query.metrics.rolling_interval"),

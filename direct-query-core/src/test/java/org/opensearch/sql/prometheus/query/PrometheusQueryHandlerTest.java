@@ -13,6 +13,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -924,5 +926,89 @@ public class PrometheusQueryHandlerTest {
         .thenThrow(new IOException("Connection failed"));
 
     handler.writeResources(prometheusClient, request);
+  }
+
+  @Test
+  public void testExecuteQueryWithSocketTimeoutException() throws IOException {
+    ExecuteDirectQueryRequest request = new ExecuteDirectQueryRequest();
+    request.setQuery("up");
+    PrometheusOptions options = new PrometheusOptions();
+    options.setQueryType(PrometheusQueryType.INSTANT);
+    options.setTime("1609459200");
+    request.setPrometheusOptions(options);
+
+    when(prometheusClient.query(eq("up"), eq(1609459200L), eq(null), eq(null)))
+        .thenThrow(new SocketTimeoutException("timeout"));
+
+    String result = handler.executeQuery(prometheusClient, request);
+
+    JSONObject resultJson = new JSONObject(result);
+    assertEquals("error", resultJson.getString("status"));
+    assertEquals("timeout", resultJson.getString("errorType"));
+    assertEquals("Prometheus query timed out: timeout", resultJson.getString("error"));
+  }
+
+  @Test
+  public void testExecuteQueryWithCallTimeoutInterruptedIOException() throws IOException {
+    ExecuteDirectQueryRequest request = new ExecuteDirectQueryRequest();
+    request.setQuery("up");
+    PrometheusOptions options = new PrometheusOptions();
+    options.setQueryType(PrometheusQueryType.INSTANT);
+    options.setTime("1609459200");
+    request.setPrometheusOptions(options);
+
+    when(prometheusClient.query(eq("up"), eq(1609459200L), eq(null), eq(null)))
+        .thenThrow(new InterruptedIOException("timeout"));
+
+    String result = handler.executeQuery(prometheusClient, request);
+
+    JSONObject resultJson = new JSONObject(result);
+    assertEquals("error", resultJson.getString("status"));
+    assertEquals("timeout", resultJson.getString("errorType"));
+    assertEquals("Prometheus query timed out: timeout", resultJson.getString("error"));
+  }
+
+  @Test
+  public void testExecuteQueryWithNonTimeoutInterruptedIOException() throws IOException {
+    ExecuteDirectQueryRequest request = new ExecuteDirectQueryRequest();
+    request.setQuery("up");
+    PrometheusOptions options = new PrometheusOptions();
+    options.setQueryType(PrometheusQueryType.INSTANT);
+    options.setTime("1609459200");
+    request.setPrometheusOptions(options);
+
+    when(prometheusClient.query(eq("up"), eq(1609459200L), eq(null), eq(null)))
+        .thenThrow(new InterruptedIOException("interrupted"));
+
+    String result = handler.executeQuery(prometheusClient, request);
+
+    JSONObject resultJson = new JSONObject(result);
+    assertFalse(resultJson.has("errorType"));
+    assertEquals("interrupted", resultJson.getString("error"));
+  }
+
+  @Test
+  public void testExecuteQueryWithNullMessageExceptions() throws IOException {
+    ExecuteDirectQueryRequest request = new ExecuteDirectQueryRequest();
+    request.setQuery("up");
+    PrometheusOptions options = new PrometheusOptions();
+    options.setQueryType(PrometheusQueryType.INSTANT);
+    options.setTime("1609459200");
+    request.setPrometheusOptions(options);
+
+    when(prometheusClient.query(eq("up"), eq(1609459200L), eq(null), eq(null)))
+        .thenThrow(new InterruptedIOException());
+
+    String interruptedResult = handler.executeQuery(prometheusClient, request);
+    JSONObject interruptedJson = new JSONObject(interruptedResult);
+    assertFalse(interruptedJson.has("errorType"));
+    assertEquals("InterruptedIOException", interruptedJson.getString("error"));
+
+    when(prometheusClient.query(eq("up"), eq(1609459200L), eq(null), eq(null)))
+        .thenThrow(new IOException(""));
+
+    String emptyMsgResult = handler.executeQuery(prometheusClient, request);
+    JSONObject emptyMsgJson = new JSONObject(emptyMsgResult);
+    assertEquals("IOException", emptyMsgJson.getString("error"));
   }
 }

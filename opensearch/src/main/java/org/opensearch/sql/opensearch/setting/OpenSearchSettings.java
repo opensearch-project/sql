@@ -359,6 +359,13 @@ public class OpenSearchSettings extends Settings {
           Setting.Property.NodeScope,
           Setting.Property.Dynamic);
 
+  public static final Setting<TimeValue> DATASOURCES_PROMETHEUS_TIMEOUT_SETTING =
+      Setting.positiveTimeSetting(
+          Key.DATASOURCES_PROMETHEUS_TIMEOUT.getKeyValue(),
+          timeValueMinutes(1),
+          Setting.Property.NodeScope,
+          Setting.Property.Dynamic);
+
   public static final Setting<Boolean> ASYNC_QUERY_ENABLED_SETTING =
       Setting.boolSetting(
           Key.ASYNC_QUERY_ENABLED.getKeyValue(),
@@ -723,6 +730,12 @@ public class OpenSearchSettings extends Settings {
     register(
         settingBuilder,
         clusterSettings,
+        Key.DATASOURCES_PROMETHEUS_TIMEOUT,
+        DATASOURCES_PROMETHEUS_TIMEOUT_SETTING,
+        new Updater(Key.DATASOURCES_PROMETHEUS_TIMEOUT));
+    register(
+        settingBuilder,
+        clusterSettings,
         Key.ASYNC_QUERY_ENABLED,
         ASYNC_QUERY_ENABLED_SETTING,
         new Updater(Key.ASYNC_QUERY_ENABLED));
@@ -909,6 +922,7 @@ public class OpenSearchSettings extends Settings {
         .add(METRICS_ROLLING_INTERVAL_SETTING)
         .add(DATASOURCE_URI_HOSTS_DENY_LIST)
         .add(DATASOURCE_ENABLED_SETTING)
+        .add(DATASOURCES_PROMETHEUS_TIMEOUT_SETTING)
         .add(ASYNC_QUERY_ENABLED_SETTING)
         .add(ASYNC_QUERY_EXTERNAL_SCHEDULER_ENABLED_SETTING)
         .add(ASYNC_QUERY_EXTERNAL_SCHEDULER_INTERVAL_SETTING)
