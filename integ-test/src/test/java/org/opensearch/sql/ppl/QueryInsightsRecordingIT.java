@@ -160,6 +160,21 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void queryThatRunsNoSearchKeepsNoOpaqueId() throws Exception {
+    Request request = new Request("POST", QUERY_API_ENDPOINT);
+    request.setJsonEntity("{\"query\": \"source=qi_it_opaque_missing | fields v\"}");
+    request.setOptions(RequestOptions.DEFAULT.toBuilder().addHeader("X-Opaque-Id", "qi-it-app"));
+    expectThrows(ResponseException.class, () -> client().performRequest(request));
+
+    // It fails in analysis, before it runs a search, and Query Insights takes the header from the
+    // query's searches.
+    JSONObject record = awaitPplRecord("qi_it_opaque_missing");
+    assertTrue(record.getBoolean("failed"));
+    JSONObject labels = record.optJSONObject("labels");
+    assertTrue("labels " + labels, labels == null || !labels.has("X-Opaque-Id"));
+  }
+
+  @Test
   public void asyncSubmissionIsNotRecorded() throws Exception {
     indexWithDocs("qi_it_async");
     Request request = new Request("POST", QUERY_API_ENDPOINT);
