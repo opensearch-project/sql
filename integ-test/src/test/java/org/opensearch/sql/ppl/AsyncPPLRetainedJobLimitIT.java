@@ -8,7 +8,7 @@ package org.opensearch.sql.ppl;
 import static org.opensearch.sql.legacy.TestUtils.getResponseBody;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_ACCOUNT;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.deleteAsyncQuery;
-import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.postPpl;
+import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.submitForId;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -76,8 +76,7 @@ public class AsyncPPLRetainedJobLimitIT extends PPLIntegTestCase {
   /** Submits {@link #QUERY} with a zero wait and returns the id of the retained job. */
   private String submitRetained() throws IOException {
     JSONObject body = new JSONObject().put("query", QUERY).put("wait_for_completion_timeout", "0");
-    JSONObject response = new JSONObject(postPpl(client(), body));
-    String id = response.getString("id");
+    String id = submitForId(client(), body);
     jobIds.add(id);
     return id;
   }

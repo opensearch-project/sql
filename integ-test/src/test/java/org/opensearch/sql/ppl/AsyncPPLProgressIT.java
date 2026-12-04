@@ -48,30 +48,38 @@ public class AsyncPPLProgressIT extends PPLIntegTestCase {
 
   @Test
   public void pagedScanProgressIsBoundedMonotonicAndOneOnSuccess() throws Exception {
-    JSONObject submit = submit(STREAMSTATS_QUERY);
-    List<Double> running = new ArrayList<>(List.of(fraction(submit)));
-    JSONObject terminal = pollRecordingProgress(submit.getString("id"), running);
-
-    Assert.assertEquals("SUCCEEDED", terminal.getString("status"));
-    Assert.assertEquals(1D, fraction(terminal), 0D);
-    assertBoundedAndMonotonic(running);
-    Assert.assertTrue(
-        "a 1,000-page scan must report progress before it finishes: " + running,
-        running.stream().anyMatch(value -> value > 0D));
+    assertProgressBeforeCompletion(
+        STREAMSTATS_QUERY, "a 1,000-page scan must report progress before it finishes");
   }
 
   @Test
   public void rootScanProgressIsBoundedMonotonicAndOneOnSuccess() throws Exception {
-    JSONObject submit = submit("source=" + INDEX + " | fields n");
-    List<Double> running = new ArrayList<>(List.of(fraction(submit)));
-    JSONObject terminal = pollRecordingProgress(submit.getString("id"), running);
+    assertProgressBeforeCompletion(
+        "source=" + INDEX + " | fields n",
+        "a 1,000-page root scan must report progress before it finishes");
+  }
 
-    Assert.assertEquals("SUCCEEDED", terminal.getString("status"));
-    Assert.assertEquals(1D, fraction(terminal), 0D);
-    assertBoundedAndMonotonic(running);
-    Assert.assertTrue(
-        "a 1,000-page root scan must report progress before it finishes: " + running,
-        running.stream().anyMatch(value -> value > 0D));
+  /**
+   * Runs {@code query} until a running response reports progress; every run must succeed with
+   * bounded, monotonic progress. A fast run can finish between two polls, so one caught mid-way is
+   * what is asserted.
+   */
+  private void assertProgressBeforeCompletion(String query, String message) throws Exception {
+    List<List<Double>> runs = new ArrayList<>();
+    for (int attempt = 0; attempt < 5; attempt++) {
+      JSONObject submit = submit(query);
+      List<Double> running = new ArrayList<>(List.of(fraction(submit)));
+      JSONObject terminal = pollRecordingProgress(submit.getString("id"), running);
+
+      Assert.assertEquals("SUCCEEDED", terminal.getString("status"));
+      Assert.assertEquals(1D, fraction(terminal), 0D);
+      assertBoundedAndMonotonic(running);
+      if (running.stream().anyMatch(value -> value > 0D)) {
+        return;
+      }
+      runs.add(running);
+    }
+    Assert.fail(message + ": " + runs);
   }
 
   @Test

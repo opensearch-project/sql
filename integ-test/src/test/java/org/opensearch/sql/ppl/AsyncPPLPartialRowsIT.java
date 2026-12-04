@@ -22,6 +22,8 @@ import org.opensearch.sql.legacy.SQLIntegTestCase;
 public class AsyncPPLPartialRowsIT extends PPLIntegTestCase {
 
   private static final long TIMEOUT_MILLIS = 60_000;
+  // A fast run can finish between two polls; a run caught mid-way is what these tests need.
+  private static final int ATTEMPTS = 5;
 
   @Override
   protected void init() throws Exception {
@@ -33,23 +35,20 @@ public class AsyncPPLPartialRowsIT extends PPLIntegTestCase {
 
   @Test
   public void scanReturnsRowsBeforeCompletion() throws Exception {
-    List<JSONObject> running = new ArrayList<>();
-    JSONObject terminal = run("source=" + INDEX + " | fields n", running);
-
-    assertMatchesSync("source=" + INDEX + " | fields n", terminal, running);
-    Assert.assertTrue(
-        "a 1,000-page scan must return rows before it finishes: " + sizes(running),
-        running.stream().anyMatch(r -> rows(r).length() > 0));
+    String query = "source=" + INDEX + " | fields n";
+    assertRowsBeforeCompletion(
+        query,
+        "a 1,000-page scan must return rows before it finishes",
+        (terminal, running) -> assertMatchesSync(query, terminal, running));
   }
 
   @Test
   public void rowLocalOperatorsReturnRowsBeforeCompletion() throws Exception {
     String query = "source=" + INDEX + " | eval m = n * 2 | where m >= 0 | fields n, m";
-    List<JSONObject> running = new ArrayList<>();
-    JSONObject terminal = run(query, running);
-
-    assertMatchesSync(query, terminal, running);
-    Assert.assertTrue(running.stream().anyMatch(r -> rows(r).length() > 0));
+    assertRowsBeforeCompletion(
+        query,
+        "row-local operators must return rows before they finish",
+        (terminal, running) -> assertMatchesSync(query, terminal, running));
   }
 
   @Test
@@ -59,13 +58,10 @@ public class AsyncPPLPartialRowsIT extends PPLIntegTestCase {
         new SQLIntegTestCase.ClusterSetting("persistent", "plugins.query.buckets", "100"));
     try {
       String query = "source=" + INDEX + " | stats count() as c by n";
-      List<JSONObject> running = new ArrayList<>();
-      JSONObject terminal = run(query, running);
-
-      assertMatchesSync(query, terminal, running);
-      Assert.assertTrue(
-          "100 composite pages must return rows before the last one: " + sizes(running),
-          running.stream().anyMatch(r -> rows(r).length() > 0));
+      assertRowsBeforeCompletion(
+          query,
+          "100 composite pages must return rows before the last one",
+          (terminal, running) -> assertMatchesSync(query, terminal, running));
     } finally {
       updateClusterSettings(
           new SQLIntegTestCase.ClusterSetting("persistent", "plugins.query.buckets", null));
@@ -124,14 +120,33 @@ public class AsyncPPLPartialRowsIT extends PPLIntegTestCase {
     // Overflows on a late row, after earlier rows have been published.
     String query =
         "source=" + INDEX + " | eval x = if(n > 9000, n * 9223372036854775807, n) | fields x";
-    List<JSONObject> running = new ArrayList<>();
-    JSONObject terminal = run(query, running);
+    assertRowsBeforeCompletion(
+        query,
+        "rows must have been visible before the failure",
+        (terminal, running) -> {
+          Assert.assertEquals("FAILED", terminal.getString("status"));
+          Assert.assertFalse("a failed job returns no rows", terminal.has("datarows"));
+        });
+  }
 
-    Assert.assertEquals("FAILED", terminal.getString("status"));
-    Assert.assertFalse("a failed job returns no rows", terminal.has("datarows"));
-    Assert.assertTrue(
-        "rows must have been visible before the failure: " + sizes(running),
-        running.stream().anyMatch(r -> rows(r).length() > 0));
+  /** Runs {@code query} until a running response has rows; every run must pass {@code check}. */
+  private void assertRowsBeforeCompletion(String query, String message, RunCheck check)
+      throws Exception {
+    List<List<Integer>> runs = new ArrayList<>();
+    for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+      List<JSONObject> running = new ArrayList<>();
+      JSONObject terminal = run(query, running);
+      check.accept(terminal, running);
+      if (running.stream().anyMatch(r -> rows(r).length() > 0)) {
+        return;
+      }
+      runs.add(sizes(running));
+    }
+    Assert.fail(message + ", rows per running response of each run: " + runs);
+  }
+
+  private interface RunCheck {
+    void accept(JSONObject terminal, List<JSONObject> running) throws Exception;
   }
 
   private JSONObject run(String query, List<JSONObject> running) throws Exception {

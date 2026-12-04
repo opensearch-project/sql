@@ -34,7 +34,9 @@ import org.junit.runners.model.RunnerBuilder;
  *
  * <p>Excluded from the pool (would trip the sync-only gate in {@code TransportPPLQueryAction} and
  * return 400): explain / analyze endpoints, non-JDBC formats (csv, yaml, viz), analytics-engine
- * indices. Also excluded: cross-cluster, standalone, and tracing suites.
+ * indices. Also excluded: cross-cluster, standalone, and tracing suites, and {@code
+ * CalciteResourceMonitorIT}: its memory limit can only trip after the node's first old-generation
+ * GC, which a fresh cluster may not have had yet.
  */
 @RunWith(AsyncPPLIT.AsyncRandomSuite.class)
 public class AsyncPPLIT {
@@ -144,7 +146,6 @@ public class AsyncPPLIT {
           org.opensearch.sql.calcite.remote.CalciteRelevanceFunctionIT.class,
           org.opensearch.sql.calcite.remote.CalciteRenameCommandIT.class,
           org.opensearch.sql.calcite.remote.CalciteReplaceCommandIT.class,
-          org.opensearch.sql.calcite.remote.CalciteResourceMonitorIT.class,
           org.opensearch.sql.calcite.remote.CalciteReverseCommandIT.class,
           org.opensearch.sql.calcite.remote.CalciteRexCommandIT.class,
           org.opensearch.sql.calcite.remote.CalciteSearchCommandIT.class,
