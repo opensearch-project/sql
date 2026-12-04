@@ -22,6 +22,84 @@ public final class AstBuildGuard {
 
   public static final int DEFAULT_MAX_DEPTH = 1000;
 
+  /** Client message when a query is nested too deeply to parse, build or plan. */
+  public static final String TOO_DEEP =
+      "The query is nested too deeply; simplify the query or reduce the number of nested"
+          + " parentheses, function calls or chained conditions.";
+
+  /**
+   * Deepest bracket nesting a query may have before it reaches a parser. Every nesting level adds
+   * at least one level of AST recursion, so a query over this depth would also fail the default
+   * {@link #DEFAULT_MAX_DEPTH} guard; checking first keeps the parsers away from it. The ANTLR
+   * parsers need stack that grows faster than the nesting: before this check a few hundred nested
+   * parentheses overflowed a node's stack during parsing and terminated the node.
+   */
+  public static final int MAX_PARSE_NESTING = DEFAULT_MAX_DEPTH;
+
+  /**
+   * Parses {@code query} with {@code parse}, failing with an {@link IllegalArgumentException} (a
+   * 400) instead of an {@link Error} when the query is nested too deeply. OpenSearch exits on an
+   * uncaught {@link Error}. The bracket depth is checked before parsing; a {@link
+   * StackOverflowError} that still occurs is caught on the parsing thread, after the stack has
+   * unwound, so the handler has room to run.
+   *
+   * @param query the query text
+   * @param parse the parse to run
+   * @param <T> the parse result type
+   * @return the parse result
+   * @throws IllegalArgumentException if the query is nested too deeply to parse
+   */
+  public static <T> T guardParse(String query, Supplier<T> parse) {
+    checkNesting(query);
+    try {
+      return parse.get();
+    } catch (StackOverflowError e) {
+      throw new IllegalArgumentException(TOO_DEEP);
+    }
+  }
+
+  /**
+   * Fails if {@code query} nests brackets ({@code ( [ {}) deeper than {@link #MAX_PARSE_NESTING}.
+   * Brackets inside quoted strings and back-quoted identifiers are not counted. The ANTLR lexers
+   * that follow treat a backslash as escaping the next character inside a quoted span, and a
+   * doubled quote as a quote; this reads them the same way.
+   *
+   * @param query the query text, may be null
+   * @throws IllegalArgumentException if the query is nested too deeply
+   */
+  public static void checkNesting(String query) {
+    if (query != null && deepestNesting(query) > MAX_PARSE_NESTING) {
+      throw new IllegalArgumentException(TOO_DEEP);
+    }
+  }
+
+  /**
+   * Deepest bracket nesting outside quoted spans. A doubled quote closes and reopens the span,
+   * which counts the same as an escaped quote. Stops early once over {@link #MAX_PARSE_NESTING}.
+   */
+  private static int deepestNesting(String query) {
+    int nesting = 0;
+    int deepest = 0;
+    char quote = 0;
+    for (int i = 0; i < query.length() && deepest <= MAX_PARSE_NESTING; i++) {
+      char c = query.charAt(i);
+      if (quote != 0) {
+        if (c == '\\') {
+          i++;
+        } else if (c == quote) {
+          quote = 0;
+        }
+      } else if (c == '\'' || c == '"' || c == '`') {
+        quote = c;
+      } else if (c == '(' || c == '[' || c == '{') {
+        deepest = Math.max(deepest, ++nesting);
+      } else if ((c == ')' || c == ']' || c == '}') && nesting > 0) {
+        nesting--;
+      }
+    }
+    return deepest;
+  }
+
   /** Maximum nesting depth allowed; {@code 0} or less means unlimited. */
   private final int maxDepth;
 

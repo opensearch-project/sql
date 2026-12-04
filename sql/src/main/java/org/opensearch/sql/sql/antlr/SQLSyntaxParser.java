@@ -9,6 +9,7 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.antlr.CaseInsensitiveCharStream;
 import org.opensearch.sql.common.antlr.Parser;
 import org.opensearch.sql.common.antlr.SyntaxAnalysisErrorListener;
@@ -34,7 +35,7 @@ public class SQLSyntaxParser implements Parser {
     parser.addErrorListener(new SyntaxAnalysisErrorListener());
     parser.addParseListener(anonymizer);
 
-    ParseTree parseTree = parser.root();
+    ParseTree parseTree = AstBuildGuard.guardParse(query, parser::root);
     LOG.info("New Engine Request Query: {}", anonymizer.getAnonymizedQueryString());
 
     return parseTree;
