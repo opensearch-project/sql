@@ -89,6 +89,18 @@ public class CalcitePPLExplainIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void testJsonTreeFormatPercentileAndMedian() throws IOException {
+    for (String agg : new String[] {"percentile(age, 95)", "median(age)"}) {
+      var resultStr =
+          explainQuery("source=test | stats " + agg, Format.JSON_TREE, ExplainMode.STANDARD);
+      var result = new ObjectMapper().readTree(resultStr);
+      assertTrue(agg, result.get("calcite").get("logical").isObject());
+      assertTrue(agg, result.get("calcite").get("physical").isObject());
+      assertTrue(agg, resultStr.contains("percentile_approx"));
+    }
+  }
+
+  @Test
   public void testJsonTreeFormat() throws IOException {
     var resultStr =
         explainQuery(
