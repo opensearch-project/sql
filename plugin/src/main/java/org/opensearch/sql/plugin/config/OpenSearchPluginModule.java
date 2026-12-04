@@ -118,13 +118,13 @@ public class OpenSearchPluginModule extends AbstractModule {
   @Provides
   public PPLService pplService(
       QueryManager queryManager, QueryPlanFactory queryPlanFactory, Settings settings) {
-    return new PPLService(new PPLSyntaxParser(), queryManager, queryPlanFactory, settings);
+    return new PPLService(new PPLSyntaxParser(settings), queryManager, queryPlanFactory, settings);
   }
 
   @Provides
   public SQLService sqlService(
       QueryManager queryManager, QueryPlanFactory queryPlanFactory, Settings settings) {
-    return new SQLService(new SQLSyntaxParser(), queryManager, queryPlanFactory, settings);
+    return new SQLService(new SQLSyntaxParser(settings), queryManager, queryPlanFactory, settings);
   }
 
   @Provides
