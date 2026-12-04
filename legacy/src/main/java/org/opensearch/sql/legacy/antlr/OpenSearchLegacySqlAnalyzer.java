@@ -12,6 +12,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.sql.common.antlr.AstBuildGuard;
+import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.legacy.antlr.parser.OpenSearchLegacySqlLexer;
 import org.opensearch.sql.legacy.antlr.parser.OpenSearchLegacySqlParser;
 import org.opensearch.sql.legacy.antlr.semantic.scope.SemanticContext;
@@ -33,8 +34,20 @@ public class OpenSearchLegacySqlAnalyzer {
   /** Original sql query */
   private final SqlAnalysisConfig config;
 
+  /** Cluster settings used to read the nesting limit; {@code null} uses the fixed default. */
+  private final Settings settings;
+
   public OpenSearchLegacySqlAnalyzer(SqlAnalysisConfig config) {
+    this(config, null);
+  }
+
+  /**
+   * @param config legacy analysis config
+   * @param settings cluster settings for the parser's nesting limit, may be null (fixed default)
+   */
+  public OpenSearchLegacySqlAnalyzer(SqlAnalysisConfig config, Settings settings) {
     this.config = config;
+    this.settings = settings;
   }
 
   public Optional<Type> analyze(String sql, LocalClusterState clusterState) {
@@ -62,7 +75,7 @@ public class OpenSearchLegacySqlAnalyzer {
   public ParseTree analyzeSyntax(String sql) {
     OpenSearchLegacySqlParser parser = createParser(createLexer(sql));
     parser.addErrorListener(new SyntaxAnalysisErrorListener());
-    return AstBuildGuard.guardParse(sql, parser::root);
+    return AstBuildGuard.guardParse(settings, sql, parser::root);
   }
 
   /**
