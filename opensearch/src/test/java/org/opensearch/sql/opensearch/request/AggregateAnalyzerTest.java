@@ -6,6 +6,7 @@
 package org.opensearch.sql.opensearch.request;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -30,6 +31,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.runtime.Hook;
 import org.apache.calcite.schema.SchemaPlus;
 import org.apache.calcite.schema.impl.AbstractTable;
+import org.apache.calcite.sql.SqlAggFunction;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeFactoryImpl;
 import org.apache.calcite.sql.type.SqlTypeName;
@@ -766,6 +768,66 @@ class AggregateAnalyzerTest {
                         .metricsParser(new SingleValueParser("filter_max"))
                         .build())))
         .verify();
+  }
+
+  @Test
+  void mergesInAnyOrderOnlyWhenEveryAggregationIsExact() {
+    RelDataType types =
+        typeFactory.createStructType(
+            ImmutableList.of(
+                typeFactory.createSqlType(SqlTypeName.BIGINT),
+                typeFactory.createSqlType(SqlTypeName.DOUBLE),
+                typeFactory.createSqlType(SqlTypeName.VARCHAR)),
+            List.of("n", "d", "k"));
+    Project project = mock(Project.class);
+    when(project.getRowType()).thenReturn(types);
+    when(project.getProjects())
+        .thenReturn(
+            List.of(RexInputRef.of(0, types), RexInputRef.of(1, types), RexInputRef.of(2, types)));
+
+    assertTrue(mergesInAnyOrder(project, call(SqlStdOperatorTable.COUNT, false)));
+    assertTrue(mergesInAnyOrder(project, call(SqlStdOperatorTable.COUNT, true, 2)));
+    assertTrue(mergesInAnyOrder(project, call(SqlStdOperatorTable.SUM, false, 0)));
+    assertTrue(mergesInAnyOrder(project, call(SqlStdOperatorTable.AVG, false, 0)));
+    assertTrue(mergesInAnyOrder(project, call(SqlStdOperatorTable.MAX, false, 1)));
+    assertTrue(
+        mergesInAnyOrder(
+            project,
+            call(SqlStdOperatorTable.MIN, false, 0),
+            call(SqlStdOperatorTable.SUM, false, 0)));
+
+    // A floating-point sum can differ in its last digits.
+    assertFalse(mergesInAnyOrder(project, call(SqlStdOperatorTable.SUM, false, 1)));
+    assertFalse(mergesInAnyOrder(project, call(SqlStdOperatorTable.AVG, false, 1)));
+    assertFalse(
+        mergesInAnyOrder(
+            project,
+            call(SqlStdOperatorTable.COUNT, false),
+            call(SqlStdOperatorTable.STDDEV_POP, false, 0)));
+    // Top hits break ties by merge position.
+    assertFalse(mergesInAnyOrder(project, call(SqlStdOperatorTable.MAX, false, 2)));
+    // A t-digest depends on the merge order.
+    assertFalse(mergesInAnyOrder(project, call(PPLBuiltinOperators.PERCENTILE_APPROX, false, 1)));
+  }
+
+  private boolean mergesInAnyOrder(Project project, AggregateCall... calls) {
+    return AggregateAnalyzer.mergesInAnyOrder(
+        createMockAggregate(List.of(calls), ImmutableBitSet.of()), project);
+  }
+
+  private AggregateCall call(SqlAggFunction function, boolean distinct, Integer... args) {
+    return AggregateCall.create(
+        function,
+        distinct,
+        false,
+        false,
+        ImmutableList.of(),
+        ImmutableList.copyOf(args),
+        -1,
+        null,
+        RelCollations.EMPTY,
+        typeFactory.createSqlType(SqlTypeName.DOUBLE),
+        "agg");
   }
 
   private Aggregate createMockAggregate(List<AggregateCall> calls, ImmutableBitSet groups) {
