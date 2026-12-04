@@ -8,6 +8,7 @@ package org.opensearch.sql.ppl.antlr;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.tree.ParseTree;
+import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.antlr.CaseInsensitiveCharStream;
 import org.opensearch.sql.common.antlr.Parser;
 import org.opensearch.sql.common.antlr.SyntaxAnalysisErrorListener;
@@ -21,7 +22,7 @@ public class PPLSyntaxParser implements Parser {
   public ParseTree parse(String query) {
     OpenSearchPPLParser parser = createParser(createLexer(query));
     parser.addErrorListener(new SyntaxAnalysisErrorListener());
-    return parser.root();
+    return AstBuildGuard.guardParse(query, parser::root);
   }
 
   private OpenSearchPPLParser createParser(Lexer lexer) {

@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.legacy.antlr.parser.OpenSearchLegacySqlLexer;
 import org.opensearch.sql.legacy.antlr.parser.OpenSearchLegacySqlParser;
 import org.opensearch.sql.legacy.antlr.semantic.scope.SemanticContext;
@@ -61,7 +62,7 @@ public class OpenSearchLegacySqlAnalyzer {
   public ParseTree analyzeSyntax(String sql) {
     OpenSearchLegacySqlParser parser = createParser(createLexer(sql));
     parser.addErrorListener(new SyntaxAnalysisErrorListener());
-    return parser.root();
+    return AstBuildGuard.guardParse(sql, parser::root);
   }
 
   /**
