@@ -105,8 +105,10 @@ public class CalcitePPLMakeResultsIT extends CalcitePPLIntegTestCase {
   }
 
   @Test
-  public void testBareGlobalCountIsUnsupported() {
-    assertThrows(Exception.class, () -> executeQuery("makeresults count=5 | stats count() as c"));
+  public void testBareGlobalCount() throws IOException {
+    JSONObject result = executeQuery("makeresults count=5 | stats count() as c");
+    verifySchema(result, schema("c", "bigint"));
+    verifyDataRows(result, rows(5));
   }
 
   @Test
