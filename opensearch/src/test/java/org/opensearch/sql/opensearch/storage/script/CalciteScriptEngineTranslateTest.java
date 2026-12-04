@@ -22,6 +22,7 @@ import org.apache.calcite.rel.type.RelRecordType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.junit.jupiter.api.Test;
 import org.opensearch.sql.calcite.utils.CalciteClassLoaderHelper;
@@ -79,6 +80,27 @@ class CalciteScriptEngineTranslateTest {
         "apply() must not instantiate function objects per document:\n" + code);
     assertTrue(code.contains("static final"), code);
     assertTrue(code.contains("LikeFunction"), code);
+  }
+
+  @Test
+  void plain_like_function_object_is_hoisted_out_of_apply() {
+    RexNode like = rexBuilder.makeCall(SqlStdOperatorTable.LIKE, param(), varchar("A%"));
+    String code = translate(like);
+
+    assertFalse(
+        Pattern.compile("new\\s+[\\w.$]*Function\\(").matcher(applyBody(code)).find(),
+        "apply() must not instantiate function objects per document:\n" + code);
+    assertTrue(code.contains("static final"), code);
+    assertTrue(code.contains("LikeFunction"), code);
+  }
+
+  @Test
+  void plain_like_compiles_and_evaluates() {
+    RexNode like = rexBuilder.makeCall(SqlStdOperatorTable.LIKE, param(), varchar("a%"));
+    Function1<DataContext, Object[]> fn = compile(translate(like));
+    assertEquals(Boolean.TRUE, fn.apply(contextOf("abc"))[0]);
+    assertEquals(Boolean.FALSE, fn.apply(contextOf("Abc"))[0]);
+    assertEquals(Boolean.TRUE, fn.apply(contextOf("abc"))[0]);
   }
 
   @Test
