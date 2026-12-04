@@ -57,6 +57,9 @@ public final class AsyncPPLTestHelpers {
   private static final List<String> SQL_POOLS =
       List.of("sql-worker", "sql-complex-worker", "sql_background_io");
 
+  // A fast query wins the race with a zero wait only now and then, so a few attempts are plenty.
+  private static final int SUBMIT_ATTEMPTS = 20;
+
   private AsyncPPLTestHelpers() {}
 
   /** POST {@code /_plugins/_ppl} with the given JSON body; returns the raw response body. */
@@ -69,6 +72,31 @@ public final class AsyncPPLTestHelpers {
     request.setJsonEntity(body.toString());
     Response response = client.performRequest(request);
     return getResponseBody(response, true);
+  }
+
+  /**
+   * Submits {@code body} with {@code wait_for_completion_timeout: 0} and returns the job id. A
+   * query that ends before the submit checks on it is answered inline instead, as a result without
+   * an id or as an error. That is valid behavior, but a test that needs a job retries the submit.
+   */
+  static String submitForId(RestClient client, JSONObject body) throws IOException {
+    body.put("wait_for_completion_timeout", "0");
+    for (int attempt = 1; ; attempt++) {
+      try {
+        JSONObject response = new JSONObject(postPpl(client, body));
+        if (response.has("id")) {
+          return response.getString("id");
+        }
+        if (attempt == SUBMIT_ATTEMPTS) {
+          throw new AssertionError(
+              "answered inline in all " + SUBMIT_ATTEMPTS + " submits: " + response);
+        }
+      } catch (ResponseException e) {
+        if (attempt == SUBMIT_ATTEMPTS) {
+          throw e;
+        }
+      }
+    }
   }
 
   /** GET {@code /_plugins/_async_query/{id}}; returns the raw response body. */

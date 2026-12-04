@@ -19,7 +19,7 @@ import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.getAsyncQuery;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.indexSearchCount;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.localNodeId;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.pollUntilTerminal;
-import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.postPpl;
+import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.submitForId;
 import static org.opensearch.sql.util.MatcherUtils.rows;
 import static org.opensearch.sql.util.MatcherUtils.schema;
 import static org.opensearch.sql.util.MatcherUtils.verifyDataRows;
@@ -117,9 +117,7 @@ public class AsyncPPLMultiNodeRoutingIT extends PPLIntegTestCase {
     body.put("query", "source=" + TEST_INDEX_ACCOUNT + " | stats count() as c");
     body.put("wait_for_completion_timeout", "0");
 
-    JSONObject submitResponse = new JSONObject(postPpl(nodeA, body));
-    Assert.assertTrue("submit response must carry queryId", submitResponse.has("id"));
-    String queryId = submitResponse.getString("id");
+    String queryId = submitForId(nodeA, body);
 
     JSONObject fetched = pollUntilTerminal(nodeB, queryId, 30_000);
     Assert.assertEquals("SUCCEEDED", fetched.getString("status"));
@@ -146,7 +144,7 @@ public class AsyncPPLMultiNodeRoutingIT extends PPLIntegTestCase {
     JSONObject body = new JSONObject();
     body.put("query", "source=" + TEST_INDEX_ACCOUNT + " | stats count() as c");
     body.put("wait_for_completion_timeout", "0");
-    String queryId = new JSONObject(postPpl(nodeA, body)).getString("id");
+    String queryId = submitForId(nodeA, body);
     Assert.assertEquals("SUCCEEDED", pollUntilTerminal(nodeA, queryId, 30_000).getString("status"));
 
     Response deleted = deleteAsyncQuery(nodeB, queryId);
@@ -207,11 +205,11 @@ public class AsyncPPLMultiNodeRoutingIT extends PPLIntegTestCase {
                 org.opensearch.sql.legacy.TestUtils.getResponseBody(syncEx.getResponse(), true))
             .getJSONObject("error");
 
-    // Submit on nodeA with wait=0 so the runner fails after the submit returns.
+    // Submit on nodeA as a job; a submit answered inline, which a fast failure can be, is retried.
     JSONObject body = new JSONObject();
     body.put("query", "source=" + TEST_INDEX_ACCOUNT + " | fields nonexistent_field");
     body.put("wait_for_completion_timeout", "0");
-    String queryId = new JSONObject(postPpl(nodeA, body)).getString("id");
+    String queryId = submitForId(nodeA, body);
 
     // Poll via nodeB (non-owner); request forwards to nodeA, which renders the full error body.
     JSONObject terminal = pollUntilTerminal(nodeB, queryId, 30_000);
@@ -238,7 +236,7 @@ public class AsyncPPLMultiNodeRoutingIT extends PPLIntegTestCase {
     body.put("query", "explain source=" + TEST_INDEX_ACCOUNT + " | stats count() as c");
     body.put("wait_for_completion_timeout", "0");
 
-    String queryId = new JSONObject(postPpl(nodeA, body)).getString("id");
+    String queryId = submitForId(nodeA, body);
 
     long deadline = System.currentTimeMillis() + 30_000L;
     JSONObject explain = null;
@@ -340,7 +338,7 @@ public class AsyncPPLMultiNodeRoutingIT extends PPLIntegTestCase {
     JSONObject body = new JSONObject();
     body.put("query", query);
     body.put("wait_for_completion_timeout", "0");
-    return new JSONObject(postPpl(client, body)).getString("id");
+    return submitForId(client, body);
   }
 
   private static Response deleteWhenStarted(CountDownLatch start, RestClient node, String queryId)
