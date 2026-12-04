@@ -5,6 +5,9 @@
 
 package org.opensearch.sql.ppl.calcite;
 
+import static org.junit.Assert.assertEquals;
+
+import java.util.List;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.test.CalciteAssert;
 import org.junit.Test;
@@ -172,5 +175,20 @@ public class CalcitePPLFieldsTest extends CalcitePPLAbstractTest {
         "source=EMP | fields + *",
         "LogicalTableScan(table=[[scott, EMP]])\n",
         "SELECT *\n" + "FROM `scott`.`EMP`");
+  }
+
+  /**
+   * A rename then a reordering fields over stats must keep the new name (it fell back to DEPTNO).
+   */
+  @Test
+  public void testFieldsReorderAfterRenameOverStatsKeepsNewName() {
+    RelNode root =
+        getRelNode(
+            "source=EMP | stats count() as c by DEPTNO | rename DEPTNO as dept | fields dept, c");
+    assertEquals(List.of("dept", "c"), root.getRowType().getFieldNames());
+    root =
+        getRelNode(
+            "source=EMP | stats count() as c by DEPTNO | eval dept = DEPTNO | fields dept, c");
+    assertEquals(List.of("dept", "c"), root.getRowType().getFieldNames());
   }
 }

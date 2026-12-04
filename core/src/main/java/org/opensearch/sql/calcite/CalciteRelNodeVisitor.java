@@ -124,6 +124,7 @@ import org.opensearch.sql.ast.tree.AppendPipe;
 import org.opensearch.sql.ast.tree.Bin;
 import org.opensearch.sql.ast.tree.Chart;
 import org.opensearch.sql.ast.tree.CloseCursor;
+import org.opensearch.sql.ast.tree.Collect;
 import org.opensearch.sql.ast.tree.Convert;
 import org.opensearch.sql.ast.tree.Dedupe;
 import org.opensearch.sql.ast.tree.Eval;
@@ -177,6 +178,8 @@ import org.opensearch.sql.calcite.plan.AbstractOpenSearchTable;
 import org.opensearch.sql.calcite.plan.AliasFieldsWrappable;
 import org.opensearch.sql.calcite.plan.HighlightPushDown;
 import org.opensearch.sql.calcite.plan.OpenSearchConstants;
+import org.opensearch.sql.calcite.plan.rel.CollectTarget;
+import org.opensearch.sql.calcite.plan.rel.LogicalCollectSink;
 import org.opensearch.sql.calcite.plan.rel.LogicalGraphLookup;
 import org.opensearch.sql.calcite.plan.rel.LogicalSystemLimit;
 import org.opensearch.sql.calcite.plan.rel.LogicalSystemLimit.SystemLimitType;
@@ -530,9 +533,31 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       // Force the projection on a rename: without it, Calcite omits the project node when the
       // columns are unchanged (same fields and order), so an alias like COUNT(*) AS cnt is lost.
       boolean force = isRenameFieldsProject(expandedFields, currentFields);
+      List<String> names = projectedNames(expandedFields, currentFields);
       context.relBuilder.project(expandedFields, ImmutableList.of(), force);
+      // Calcite merges this project into the one below and, when the merged result is an identity
+      // over its input (a rename then a reordering `fields` over stats), drops it with its names.
+      if (names.stream().filter(Objects::nonNull).distinct().count()
+          == names.stream().filter(Objects::nonNull).count()) {
+        context.relBuilder.rename(names);
+      }
     }
     return context.relBuilder.peek();
+  }
+
+  /** The names the projection must output: an alias, the referenced column's, or null (keep). */
+  private static List<String> projectedNames(List<RexNode> fields, List<String> currentFields) {
+    List<String> names = new ArrayList<>(fields.size());
+    for (RexNode r : fields) {
+      if (r.getKind() == AS) {
+        names.add(((RexLiteral) ((RexCall) r).getOperands().get(1)).getValueAs(String.class));
+      } else if (r instanceof RexInputRef ref) {
+        names.add(currentFields.get(ref.getIndex()));
+      } else {
+        names.add(null);
+      }
+    }
+    return names;
   }
 
   private static boolean isRenameFieldsProject(List<RexNode> fields, List<String> currentFields) {
@@ -908,6 +933,114 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     visitChildren(node, context);
     context.relBuilder.limit(node.getFrom(), node.getSize());
     return context.relBuilder.peek();
+  }
+
+  @Override
+  public RelNode visitCollect(Collect node, CalcitePlanContext context) {
+    visitChildren(node, context);
+    String indexName = resolveCollectDestination(node);
+    RelOptTable dest = collectDestinationTable(indexName, context);
+    CollectTarget target = dest.unwrap(CollectTarget.class);
+    if (target == null) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination [%s] is not an OpenSearch index; collect writes only to"
+                  + " indices",
+              indexName));
+    }
+    target.checkCollectTarget();
+    RelNode child = context.relBuilder.peek();
+    List<String> inputFields = child.getRowType().getFieldNames();
+    for (String f : node.getIdFields()) {
+      if (!inputFields.contains(f)) {
+        throw new SemanticCheckException(
+            String.format(
+                "collect id field [%s] is not a column of the input %s",
+                f,
+                inputFields.stream()
+                    .filter(c -> !OpenSearchConstants.METADATAFIELD_TYPE_MAP.containsKey(c))
+                    .toList()));
+      }
+    }
+    // testmode is a dry run: the same checks as a write, then emit the rows the write would send.
+    if (node.isTestmode()) {
+      List<RexNode> anyValue =
+          child.getRowType().getFieldList().stream()
+              .filter(f -> !OpenSearchConstants.METADATAFIELD_TYPE_MAP.containsKey(f.getName()))
+              .map(
+                  f ->
+                      (RexNode)
+                          context.relBuilder.isNotNull(context.relBuilder.field(f.getIndex())))
+              .toList();
+      if (!anyValue.isEmpty()) {
+        // The writer skips rows whose every non-metadata column is null; so does the preview.
+        context.relBuilder.filter(context.relBuilder.or(anyValue));
+      }
+      return context.relBuilder.peek();
+    }
+    RelNode input = context.relBuilder.build();
+    context.relBuilder.push(LogicalCollectSink.create(input, dest, node.getIdFields()));
+    return context.relBuilder.peek();
+  }
+
+  /**
+   * The destination's index name, resolved like a {@code source=} name. It must name one index or
+   * alias: wildcards, comma lists and {@code _all} would fan a write out over several indices.
+   */
+  private String resolveCollectDestination(Collect node) {
+    DataSourceSchemaIdentifierNameResolver nameResolver =
+        new DataSourceSchemaIdentifierNameResolver(
+            dataSourceService, node.getDestination().getParts());
+    if (!nameResolver
+        .getDataSourceName()
+        .equals(DataSourceSchemaIdentifierNameResolver.DEFAULT_DATASOURCE_NAME)) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination [%s] is not in the default OpenSearch data source",
+              node.getIndexName()));
+    }
+    String name = nameResolver.getIdentifierName();
+    if (name.isEmpty() || name.contains("*") || name.contains(",") || name.equals("_all")) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination [%s] must be a single index or alias; wildcards,"
+                  + " comma-separated lists and _all are not allowed",
+              name));
+    }
+    if (name.startsWith("_")) {
+      // OpenSearch refuses such index names; reading `_tasks` mappings otherwise fails with a 500.
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination [%s] is not a valid index: must not start with '_'", name));
+    }
+    if (name.startsWith(".")) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect cannot write to system or hidden index [%s]; dot-prefixed indices are"
+                  + " refused",
+              name));
+    }
+    return name;
+  }
+
+  private static RelOptTable collectDestinationTable(String indexName, CalcitePlanContext context) {
+    RelOptTable dest;
+    try {
+      dest = context.relBuilder.getRelOptSchema().getTableForMember(List.of(indexName));
+    } catch (ErrorReport e) {
+      if (e.getCode() != ErrorCode.INDEX_NOT_FOUND) {
+        throw e;
+      }
+      dest = null;
+    }
+    if (dest == null) {
+      throw new SemanticCheckException(
+          String.format(
+              "collect destination index [%s] does not exist; collect requires a pre-existing"
+                  + " destination index",
+              indexName));
+    }
+    return dest;
   }
 
   @Override

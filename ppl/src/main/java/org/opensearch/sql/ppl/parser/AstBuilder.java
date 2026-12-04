@@ -11,6 +11,8 @@ import static org.opensearch.sql.ast.dsl.AstDSL.qualifiedName;
 import static org.opensearch.sql.calcite.utils.CalciteUtils.getOnlyForCalciteException;
 import static org.opensearch.sql.lang.PPLLangSpec.PPL_SPEC;
 import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.BinCommandContext;
+import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.CollectCommandContext;
+import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.CollectOptionContext;
 import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.DedupCommandContext;
 import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.DescribeCommandContext;
 import static org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.DynamicSourceClauseContext;
@@ -80,6 +82,7 @@ import org.opensearch.sql.ast.tree.Append;
 import org.opensearch.sql.ast.tree.AppendCol;
 import org.opensearch.sql.ast.tree.AppendPipe;
 import org.opensearch.sql.ast.tree.Chart;
+import org.opensearch.sql.ast.tree.Collect;
 import org.opensearch.sql.ast.tree.Convert;
 import org.opensearch.sql.ast.tree.CountBin;
 import org.opensearch.sql.ast.tree.Dedupe;
@@ -136,6 +139,8 @@ import org.opensearch.sql.ast.tree.Xyseries;
 import org.opensearch.sql.calcite.plan.OpenSearchConstants;
 import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.antlr.SyntaxCheckException;
+import org.opensearch.sql.common.error.ErrorCode;
+import org.opensearch.sql.common.error.ErrorReport;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.setting.Settings.Key;
 import org.opensearch.sql.common.utils.StringUtils;
@@ -233,10 +238,40 @@ public class AstBuilder extends OpenSearchPPLParserBaseVisitor<UnresolvedPlan> {
 
   @Override
   public UnresolvedPlan visitQueryStatement(OpenSearchPPLParser.QueryStatementContext ctx) {
+    requireCollectLast(ctx);
     UnresolvedPlan pplCommand = visit(ctx.pplCommands());
     return ctx.commands().stream()
         .map(this::visit)
         .reduce(pplCommand, (r, e) -> e.attach(e instanceof Join ? projectExceptMeta(r) : r));
+  }
+
+  /**
+   * collect writes eagerly and returns only write counts, so it must be the last command of the
+   * top-level pipeline: anywhere else (mid-pipeline, or inside a subsearch) it would write rows the
+   * user never sees as the query result.
+   */
+  private static void requireCollectLast(OpenSearchPPLParser.QueryStatementContext ctx) {
+    List<OpenSearchPPLParser.CommandsContext> cmds = ctx.commands();
+    ParseTree last = cmds.isEmpty() ? null : cmds.getLast().getChild(0);
+    ParseTree allowed = last instanceof CollectCommandContext ? last : null;
+    if (containsCollect(ctx, allowed)) {
+      throw new SyntaxCheckException("collect must be the last command of the query");
+    }
+  }
+
+  private static boolean containsCollect(ParseTree node, ParseTree allowed) {
+    if (node == allowed) {
+      return false;
+    }
+    if (node instanceof CollectCommandContext) {
+      return true;
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      if (containsCollect(node.getChild(i), allowed)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
@@ -758,6 +793,70 @@ public class AstBuilder extends OpenSearchPPLParserBaseVisitor<UnresolvedPlan> {
     Integer size = ctx.number != null ? Integer.parseInt(ctx.number.getText()) : 10;
     Integer from = ctx.from != null ? Integer.parseInt(ctx.from.getText()) : 0;
     return new Head(size, from);
+  }
+
+  /** Collect command visitor (write sink): destination index, optional {@code id=} and testmode. */
+  @Override
+  public UnresolvedPlan visitCollectCommand(CollectCommandContext ctx) {
+    requireWriteCommandsEnabled("collect");
+    UnresolvedPlan dest = visitTableSourceClause(ctx.tableSourceClause());
+    if (!(dest instanceof Relation relation)) {
+      throw new SyntaxCheckException("collect: the destination index does not take an alias");
+    }
+    Collect collect = new Collect(relation.getTableQualifiedName());
+    // index= is the grammar's own first option; a second one parses as an option named index.
+    Set<String> seen = new HashSet<>(Set.of("index"));
+    for (CollectOptionContext opt : ctx.collectOption()) {
+      String name =
+          opt.testmode != null
+              ? "testmode"
+              : StringUtils.unquoteIdentifier(opt.idOption.getText()).toLowerCase(Locale.ROOT);
+      if (!seen.add(name)) {
+        throw new SyntaxCheckException(
+            String.format("collect: option [%s] is given more than once", name));
+      }
+      if (!"testmode".equals(name) && !"id".equals(name)) {
+        throw new SyntaxCheckException(
+            String.format("collect: unknown option [%s]; supported: id, testmode", name));
+      }
+      if (opt.testmode != null) {
+        collect.setTestmode(Boolean.parseBoolean(opt.testmode.getText()));
+      } else if ("testmode".equals(name)) {
+        // A non-boolean value parses through the generic option rule; never read it as id fields.
+        throw new SyntaxCheckException(
+            String.format(
+                "collect: testmode must be true or false, got [%s]",
+                opt.idFields.get(0).getText()));
+      } else {
+        collect.setIdFields(
+            opt.idFields.stream()
+                .map(f -> ((QualifiedName) internalVisitExpression(f)).toString())
+                .toList());
+      }
+    }
+    return collect;
+  }
+
+  /**
+   * Write commands (such as {@code collect}) can be turned off cluster-wide. Unset counts as
+   * enabled, the setting's default.
+   */
+  private void requireWriteCommandsEnabled(String command) {
+    if (settings != null
+        && Boolean.FALSE.equals(settings.getSettingValue(Key.PPL_WRITE_COMMANDS_ENABLED))) {
+      String message =
+          String.format(
+              "%s is disabled on this cluster: write commands are off. Set %s to true to enable"
+                  + " them.",
+              command, Key.PPL_WRITE_COMMANDS_ENABLED.getKeyValue());
+      // The message goes in `reason` too: other SemanticCheckExceptions publish the generic
+      // "Invalid Query" there, which hides the setting name from clients that show only reason.
+      throw ErrorReport.wrap(new SemanticCheckException(message))
+          .code(ErrorCode.SEMANTIC_ERROR)
+          .reason(message)
+          .details(message)
+          .build();
+    }
   }
 
   /** Bin command visitor. */

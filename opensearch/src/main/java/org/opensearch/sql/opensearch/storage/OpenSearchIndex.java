@@ -10,6 +10,7 @@ import static org.opensearch.search.aggregations.MultiBucketConsumerService.DEFA
 import com.google.common.annotations.VisibleForTesting;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
@@ -18,11 +19,13 @@ import java.util.stream.Collectors;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.util.CompositeMap;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.sql.calcite.plan.AbstractOpenSearchTable;
+import org.opensearch.sql.calcite.plan.rel.CollectTarget;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.type.ExprCoreType;
 import org.opensearch.sql.data.type.ExprType;
@@ -35,10 +38,12 @@ import org.opensearch.sql.opensearch.planner.physical.ADOperator;
 import org.opensearch.sql.opensearch.planner.physical.MLCommonsOperator;
 import org.opensearch.sql.opensearch.planner.physical.MLOperator;
 import org.opensearch.sql.opensearch.planner.physical.OpenSearchEvalOperator;
+import org.opensearch.sql.opensearch.planner.rules.OpenSearchIndexRules;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
 import org.opensearch.sql.opensearch.request.system.OpenSearchDescribeIndexRequest;
 import org.opensearch.sql.opensearch.storage.scan.CalciteLogicalIndexScan;
+import org.opensearch.sql.opensearch.storage.scan.CollectDestinationCheck;
 import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexScan;
 import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexScanBuilder;
 import org.opensearch.sql.planner.DefaultImplementor;
@@ -52,7 +57,7 @@ import org.opensearch.sql.storage.read.TableScanBuilder;
 import org.opensearch.transport.client.node.NodeClient;
 
 /** OpenSearch table (index) implementation. */
-public class OpenSearchIndex extends AbstractOpenSearchTable {
+public class OpenSearchIndex extends AbstractOpenSearchTable implements CollectTarget {
 
   public static final String METADATA_FIELD_ID = "_id";
   public static final String METADATA_FIELD_INDEX = "_index";
@@ -105,6 +110,16 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
   public RelNode toRel(RelOptTable.ToRelContext context, RelOptTable relOptTable) {
     final RelOptCluster cluster = context.getCluster();
     return new CalciteLogicalIndexScan(cluster, relOptTable, this);
+  }
+
+  @Override
+  public void checkCollectTarget() {
+    CollectDestinationCheck.check(client, indexName.toString());
+  }
+
+  @Override
+  public List<RelOptRule> collectSinkRules() {
+    return List.of(OpenSearchIndexRules.COLLECT_RULE);
   }
 
   @Override

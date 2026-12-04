@@ -5,10 +5,12 @@
 
 package org.opensearch.sql.opensearch.response.error;
 
+import java.util.List;
 import java.util.Locale;
 import org.opensearch.OpenSearchException;
 import org.opensearch.action.search.SearchPhaseExecutionException;
 import org.opensearch.action.search.ShardSearchFailure;
+import org.opensearch.sql.opensearch.storage.scan.EnumerableCollectSink;
 
 /** OpenSearch Error Message. */
 public class OpenSearchErrorMessage extends ErrorMessage {
@@ -19,7 +21,15 @@ public class OpenSearchErrorMessage extends ErrorMessage {
 
   @Override
   protected String fetchReason() {
-    return "Error occurred in OpenSearch engine: " + exception.getMessage();
+    String reason = "Error occurred in OpenSearch engine: " + exception.getMessage();
+    // A collect that failed after writing some rows: the count, which the type's own message
+    // cannot carry.
+    List<String> written =
+        ((OpenSearchException) exception).getMetadata(EnumerableCollectSink.ROWS_WRITTEN_METADATA);
+    if (written != null && !written.isEmpty()) {
+      reason = EnumerableCollectSink.withRowsWritten(reason, written.get(0));
+    }
+    return reason;
   }
 
   /**

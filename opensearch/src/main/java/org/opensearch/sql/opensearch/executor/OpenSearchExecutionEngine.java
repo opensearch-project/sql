@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.apache.calcite.avatica.util.Cursor;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
@@ -35,6 +36,10 @@ import org.apache.calcite.sql.validate.SqlUserDefinedAggFunction;
 import org.apache.calcite.sql.validate.SqlUserDefinedFunction;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.opensearch.ExceptionsHelper;
+import org.opensearch.OpenSearchException;
+import org.opensearch.action.search.SearchPhaseExecutionException;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.sql.ast.statement.ExplainMode;
 import org.opensearch.sql.calcite.CalcitePlanContext;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper;
@@ -62,6 +67,7 @@ import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.protector.ExecutionProtector;
 import org.opensearch.sql.opensearch.functions.DistinctCountApproxAggFunction;
 import org.opensearch.sql.opensearch.functions.GeoIpFunction;
+import org.opensearch.sql.opensearch.storage.scan.EnumerableCollectSink;
 import org.opensearch.sql.planner.physical.PhysicalPlan;
 import org.opensearch.sql.protocol.response.format.Format;
 import org.opensearch.sql.storage.TableScanOperator;
@@ -345,9 +351,74 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
                           + " setting.")
                   .build();
             }
-            throw new RuntimeException(e);
+            throw executionFailure(e);
           }
         });
+  }
+
+  /**
+   * Avatica reports a failure inside the query as a SQLException whose message is prefixed with
+   * "exception while executing query:". An OpenSearch exception (a cluster block, a missing index,
+   * a security denial, a {@code collect} write failure) or a rejection of the whole bulk request
+   * ({@link OpenSearchRejectedExecutionException}) carries its own HTTP status. It is returned
+   * as-is, so the error body has the type, status and message OpenSearch gives the same failure of
+   * a plain request; any other failure is wrapped as before.
+   */
+  static RuntimeException executionFailure(SQLException e) {
+    Throwable cause =
+        ExceptionsHelper.unwrap(
+            e, OpenSearchException.class, OpenSearchRejectedExecutionException.class);
+    if (cause instanceof SearchPhaseExecutionException shards) {
+      return withRowsWritten(withShardRootCauses(shards));
+    }
+    if (cause instanceof RuntimeException runtime) {
+      return withRowsWritten(runtime);
+    }
+    return new RuntimeException(e);
+  }
+
+  /**
+   * A {@code collect} that failed after writing rows marks the OpenSearch exception with the count
+   * (its message cannot change without changing its type). The error report keeps the exception, so
+   * its type and status, and adds the count to the reason and details.
+   */
+  private static RuntimeException withRowsWritten(RuntimeException failure) {
+    if (!(failure instanceof OpenSearchException os)) {
+      return failure;
+    }
+    List<String> written = os.getMetadata(EnumerableCollectSink.ROWS_WRITTEN_METADATA);
+    if (written == null || written.isEmpty()) {
+      return failure;
+    }
+    String message = EnumerableCollectSink.withRowsWritten(os.getMessage(), written.get(0));
+    return ErrorReport.wrap(os).reason(message).details(message).build();
+  }
+
+  /**
+   * A failed search's own message is only "all shards failed"; the reason is in its shard failures.
+   * Core's REST layer lists them as {@code root_cause}; here they join the message.
+   */
+  private static RuntimeException withShardRootCauses(SearchPhaseExecutionException shards) {
+    String causes =
+        Arrays.stream(shards.guessRootCauses())
+            .map(Throwable::getMessage)
+            .filter(m -> m != null && !m.equals(shards.getMessage()))
+            .distinct()
+            .collect(Collectors.joining("; "));
+    if (causes.isEmpty()) {
+      return shards;
+    }
+    // Same type, shard failures and cause, so every status and error-type rule that looks at a
+    // failed search (a codegen failure is a 500) still applies; only the message gains the reasons.
+    SearchPhaseExecutionException rebuilt =
+        new SearchPhaseExecutionException(
+            shards.getPhaseName(),
+            shards.getMessage() + ": " + causes,
+            shards.getCause(),
+            shards.shardFailures());
+    // Metadata such as collect's rows_written count stays with the failure.
+    shards.getMetadataKeys().forEach(k -> rebuilt.addMetadata(k, shards.getMetadata(k)));
+    return rebuilt;
   }
 
   /**

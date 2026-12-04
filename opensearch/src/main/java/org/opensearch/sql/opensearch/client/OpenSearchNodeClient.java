@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
@@ -32,11 +33,14 @@ import org.opensearch.action.admin.indices.exists.indices.IndicesExistsResponse;
 import org.opensearch.action.admin.indices.get.GetIndexResponse;
 import org.opensearch.action.admin.indices.mapping.get.GetMappingsResponse;
 import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
+import org.opensearch.action.bulk.BulkRequest;
+import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.action.search.*;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.common.action.ActionFuture;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.IndexSettings;
@@ -418,6 +422,21 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     } catch (InterruptedException e) {
       throw new RuntimeException(
           "Error occurred while deleting PIT for internal plugin operation", e);
+    }
+  }
+
+  @Override
+  public BulkResponse bulk(BulkRequest bulkRequest) {
+    try {
+      return client.bulk(bulkRequest).actionGet();
+    } catch (Exception e) {
+      // OpenSearch exceptions (security, cluster blocks, missing index, rejections) carry the
+      // status the caller should see; wrapping them would turn every one into a 500. The caller
+      // retries rejections, from one budget with its per-item retries.
+      if (e instanceof OpenSearchException || e instanceof OpenSearchRejectedExecutionException) {
+        throw (RuntimeException) e;
+      }
+      throw new IllegalStateException("Failed to execute bulk write request", e);
     }
   }
 }

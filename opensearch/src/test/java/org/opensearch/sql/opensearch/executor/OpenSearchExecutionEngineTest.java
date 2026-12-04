@@ -9,6 +9,7 @@ import static com.google.common.collect.ImmutableMap.of;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -45,7 +46,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.model.ExprValue;
@@ -273,6 +276,161 @@ class OpenSearchExecutionEngineTest {
     assertTrue(plan.hasOpen);
     assertEquals(expected, actual);
     assertTrue(plan.hasClosed);
+  }
+
+  /** Regression: the collect error body read "java.sql.SQLException: ..." and RuntimeException. */
+  @Test
+  void execution_failure_surfaces_opensearch_status_exception_from_the_sql_exception_chain() {
+    OpenSearchStatusException cause =
+        new OpenSearchStatusException("collect failed", RestStatus.FORBIDDEN);
+    SQLException sql = new SQLException("exception while executing query: collect failed", cause);
+
+    assertSame(cause, OpenSearchExecutionEngine.executionFailure(sql));
+  }
+
+  /** Regression: a whole-request 429 still read "java.sql.SQLException". */
+  @Test
+  void execution_failure_surfaces_rejected_execution_and_cluster_blocks() {
+    RuntimeException rejected =
+        new org.opensearch.core.concurrency.OpenSearchRejectedExecutionException("rejected");
+    assertSame(
+        rejected,
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query: rejected", rejected)));
+
+    RuntimeException blocked =
+        new org.opensearch.cluster.block.ClusterBlockException(
+            java.util.Set.of(org.opensearch.cluster.metadata.IndexMetadata.INDEX_WRITE_BLOCK));
+    assertSame(
+        blocked,
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", blocked)));
+  }
+
+  /**
+   * Every OpenSearch exception keeps its own type and status, as core returns it for a plain
+   * request (a destination deleted mid-write gave the SQLException prefix).
+   */
+  @Test
+  void execution_failure_surfaces_any_opensearch_exception() {
+    for (RuntimeException cause :
+        List.of(
+            new org.opensearch.index.IndexNotFoundException("dest"),
+            new org.opensearch.OpenSearchSecurityException(
+                "no permissions", RestStatus.FORBIDDEN))) {
+      assertSame(
+          cause,
+          OpenSearchExecutionEngine.executionFailure(
+              new SQLException("exception while executing query", new RuntimeException(cause))));
+    }
+  }
+
+  /**
+   * A shard failure keeps its root cause in the message ("all shards failed" alone says nothing).
+   */
+  @Test
+  void execution_failure_keeps_the_shard_failure_root_cause() {
+    String why =
+        "[wildcard] queries cannot be executed when 'search.allow_expensive_queries' is set to"
+            + " false.";
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException(why))
+            });
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    assertTrue(e.getMessage().contains(why), e.getMessage());
+    assertTrue(e.getMessage().startsWith("all shards failed"), e.getMessage());
+    assertEquals(shards.status(), org.opensearch.ExceptionsHelper.status(e));
+  }
+
+  /** A failed search keeps its exception type, so a codegen failure is still reported as a 500. */
+  @Test
+  void execution_failure_keeps_the_search_failure_type() {
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException(
+                      "failed to create query: Failed to compile inline script"))
+            });
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    assertSame(org.opensearch.action.search.SearchPhaseExecutionException.class, e.getClass());
+    assertSame(shards.getCause(), e.getCause());
+    assertTrue(e.getMessage().contains("Failed to compile inline script"), e.getMessage());
+    assertEquals(
+        org.opensearch.core.rest.RestStatus.INTERNAL_SERVER_ERROR,
+        org.opensearch.ExceptionsHelper.status(e));
+  }
+
+  /** A failed search rebuilt with its root causes keeps the metadata on it (collect's count). */
+  @Test
+  void execution_failure_keeps_the_search_failure_metadata() {
+    org.opensearch.action.search.SearchPhaseExecutionException shards =
+        new org.opensearch.action.search.SearchPhaseExecutionException(
+            "query",
+            "all shards failed",
+            new org.opensearch.action.search.ShardSearchFailure[] {
+              new org.opensearch.action.search.ShardSearchFailure(
+                  new org.opensearch.OpenSearchException("boom on page 3"))
+            });
+    shards.addMetadata("opensearch.collect_rows_written", "2000");
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(shards)));
+    // The report keeps the failed search (type, status) and gives the count in its reason.
+    org.opensearch.sql.common.error.ErrorReport report =
+        (org.opensearch.sql.common.error.ErrorReport) e;
+    assertSame(
+        org.opensearch.action.search.SearchPhaseExecutionException.class,
+        report.getCause().getClass());
+    assertEquals(
+        java.util.List.of("2000"),
+        ((org.opensearch.OpenSearchException) report.getCause())
+            .getMetadata("opensearch.collect_rows_written"));
+    assertTrue(report.getReason().contains("boom on page 3"), report.getReason());
+    assertTrue(report.getReason().contains("rows_written=2000"), report.getReason());
+    assertEquals("SearchPhaseExecutionException", report.getExceptionType());
+  }
+
+  /** A whole-request failure mid-write: original type in the report, count in the reason. */
+  @Test
+  void execution_failure_adds_collect_rows_written_to_the_reason() {
+    org.opensearch.cluster.block.ClusterBlockException block =
+        new org.opensearch.cluster.block.ClusterBlockException(
+            java.util.Set.of(org.opensearch.cluster.metadata.Metadata.CLUSTER_READ_ONLY_BLOCK));
+    block.addMetadata("opensearch.collect_rows_written", "8000");
+    RuntimeException e =
+        OpenSearchExecutionEngine.executionFailure(
+            new SQLException("exception while executing query", new RuntimeException(block)));
+    org.opensearch.sql.common.error.ErrorReport report =
+        (org.opensearch.sql.common.error.ErrorReport) e;
+    assertSame(block, report.getCause());
+    assertEquals(
+        "blocked by: [FORBIDDEN/6/cluster read-only (api)]; collect stopped after"
+            + " rows_written=8000; those rows stay in the destination.",
+        report.getReason());
+    // The REST layer (SyncErrorReportRenderer.statusCodeFor) takes the status from the cause.
+    assertEquals(org.opensearch.core.rest.RestStatus.FORBIDDEN, block.status());
+  }
+
+  @Test
+  void execution_failure_wraps_other_sql_exceptions() {
+    SQLException sql = new SQLException("exception while executing query");
+
+    RuntimeException wrapped = OpenSearchExecutionEngine.executionFailure(sql);
+
+    assertEquals(RuntimeException.class, wrapped.getClass());
+    assertSame(sql, wrapped.getCause());
   }
 
   @Test

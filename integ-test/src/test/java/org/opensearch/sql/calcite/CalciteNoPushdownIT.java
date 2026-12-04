@@ -24,6 +24,8 @@ import org.opensearch.sql.ppl.PPLIntegTestCase;
   CalciteAddTotalsCommandIT.class,
   CalciteAddColTotalsCommandIT.class,
   CalciteConvertCommandIT.class,
+  CalcitePPLCollectIT.class,
+  CalcitePPLCollectTypesIT.class,
   CalciteArrayFunctionIT.class,
   CalciteBinChartNullIT.class,
   CalciteBinCommandIT.class,
