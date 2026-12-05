@@ -87,6 +87,14 @@ public final class QueryInsightsRecords {
     client.performRequest(request);
   }
 
+  /** Puts {@code key} back to its default. */
+  public static void resetPersistentSetting(RestClient client, String key) throws IOException {
+    Request request = new Request("PUT", "/_cluster/settings");
+    request.setJsonEntity(
+        new JSONObject().put("persistent", new JSONObject().put(key, JSONObject.NULL)).toString());
+    client.performRequest(request);
+  }
+
   /** Creates {@code index} with two documents over a keyword {@code k} and an integer {@code v}. */
   public static void indexWithDocs(RestClient client, String index) throws IOException {
     createIndex(client, index);
@@ -168,47 +176,33 @@ public final class QueryInsightsRecords {
   }
 
   /**
-   * The child records filed under {@code parentMarker}. Children are kept out of the Top N
-   * overview, so they are read from the exported store, which is written when the window rolls
-   * over.
+   * The searches a PPL record lists under {@code child_searches}: the first of the searches its
+   * query ran, with their indices and cost. Empty when it lists none.
    */
-  public static List<JSONObject> awaitChildren(RestClient client, String parentMarker, int atLeast)
-      throws Exception {
-    AtomicReference<List<JSONObject>> found = new AtomicReference<>();
-    OpenSearchTestCase.assertBusy(
-        () -> {
-          Request search = new Request("POST", "/top_queries-*/_search");
-          search.setJsonEntity(
-              new JSONObject()
-                  .put("size", 50)
-                  .put(
-                      "query",
-                      new JSONObject()
-                          .put("term", new JSONObject().put("derived_from", parentMarker)))
-                  .toString());
-          JSONArray hits =
-              new JSONObject(getResponseBody(client.performRequest(search)))
-                  .getJSONObject("hits")
-                  .getJSONArray("hits");
-          List<JSONObject> children = new ArrayList<>();
-          for (int i = 0; i < hits.length(); i++) {
-            children.add(hits.getJSONObject(i).getJSONObject("_source"));
-          }
-          assertTrue(
-              "children of " + parentMarker + " so far: " + children.size(),
-              children.size() >= atLeast);
-          found.set(children);
-        },
-        3,
-        TimeUnit.MINUTES);
-    return found.get();
+  public static List<JSONObject> childSearchesOf(JSONObject record) {
+    JSONObject childSearches = record.optJSONObject("child_searches");
+    return childSearches == null
+        ? List.of()
+        : select(childSearches.optJSONArray("searches"), search -> true);
+  }
+
+  /** How many searches a PPL record says its query ran, listed or not. */
+  public static int childSearchCountOf(JSONObject record) {
+    JSONObject childSearches = record.optJSONObject("child_searches");
+    return childSearches == null ? 0 : childSearches.getInt("count");
   }
 
   /** The PPL record of a query that reads {@code index} with {@code source=}. */
   public static Predicate<JSONObject> pplRecordFor(String index) {
+    return record -> isPpl(record) && readsIndex(record.optString("query_text"), index);
+  }
+
+  /** Whether PPL text, such as a record's query text, reads {@code index} with {@code source=}. */
+  public static boolean readsIndex(String text, String index) {
     // Bounded on both sides, so qi_it_barrier_1 does not match source=qi_it_barrier_10.
-    Pattern source = Pattern.compile("(?<![\\w-])source=" + Pattern.quote(index) + "(?![\\w-])");
-    return record -> isPpl(record) && source.matcher(record.optString("source")).find();
+    return Pattern.compile("(?<![\\w-])source=" + Pattern.quote(index) + "(?![\\w-])")
+        .matcher(text)
+        .find();
   }
 
   public static boolean isPpl(JSONObject record) {
@@ -240,17 +234,25 @@ public final class QueryInsightsRecords {
     return select(response.optJSONArray("finished_queries"), record -> true);
   }
 
-  /** The finished query Live Queries lists under {@code liveQueryId}, once it has finished. */
-  public static JSONObject awaitFinishedQuery(RestClient client, String liveQueryId)
-      throws Exception {
+  /** The queries Live Queries lists as running, each under its root task's id. */
+  public static List<JSONObject> liveQueries(RestClient client) throws IOException {
+    Request request = new Request("GET", "/_insights/live_queries");
+    JSONObject response = new JSONObject(getResponseBody(client.performRequest(request)));
+    return select(response.optJSONArray("live_queries"), record -> true);
+  }
+
+  /**
+   * The finished query Live Queries lists for the Top N record {@code topNId}, once it finished.
+   */
+  public static JSONObject awaitFinishedQuery(RestClient client, String topNId) throws Exception {
     AtomicReference<JSONObject> found = new AtomicReference<>();
     OpenSearchTestCase.assertBusy(
         () -> {
           List<JSONObject> matches =
               select(
                   new JSONArray(finishedQueries(client)),
-                  record -> liveQueryId.equals(record.optString("id")));
-          assertFalse("no finished query " + liveQueryId + " yet", matches.isEmpty());
+                  record -> topNId.equals(record.optString("top_n_id")));
+          assertFalse("no finished query for " + topNId + " yet", matches.isEmpty());
           found.set(matches.get(0));
         },
         60,
