@@ -350,7 +350,9 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       context.relBuilder.variable(v::set);
       context.pushCorrelVar(v.get());
     }
-    RexNode condition = rexVisitor.analyze(node.getCondition(), context);
+    RexNode condition =
+        CalciteRexNodeVisitor.requireBoolean(
+            "WHERE", rexVisitor.analyze(node.getCondition(), context));
     if (containsSubqueryExpression) {
       context.relBuilder.filter(ImmutableList.of(v.get().id), condition);
       context.popCorrelVar();
@@ -1733,7 +1735,17 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     boolean hintNestedAgg = containsNestedAggregator(context.relBuilder, aggCallRefs);
     trimmedRefs.addAll(aggCallRefs);
     trimmedRefs.addAll(getAggCallFilterRefs(aggExprList, context));
+    // RelBuilder folds an empty project over a global aggregate (or over an empty Values) into a
+    // Values with no columns, which Calcite's field trimmer fails on
+    // (opensearch-project/sql#5984). Keep the input in that case.
+    RelNode beforeProject = context.relBuilder.peek();
     context.relBuilder.project(trimmedRefs);
+    if (trimmedRefs.isEmpty()
+        && context.relBuilder.peek() instanceof org.apache.calcite.rel.core.Values values
+        && values.getRowType().getFieldCount() == 0) {
+      context.relBuilder.build();
+      context.relBuilder.push(beforeProject);
+    }
 
     // Re-resolve all attributes based on adding trimmed Project.
     // Using re-resolving rather than Calcite Mapping (ref Calcite ProjectTableScanRule)

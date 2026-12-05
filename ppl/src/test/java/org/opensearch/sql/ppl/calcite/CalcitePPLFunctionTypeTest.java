@@ -27,6 +27,59 @@ public class CalcitePPLFunctionTypeTest extends CalcitePPLAbstractTest {
         "LOWER function expects {[STRING]}, but got [SHORT]");
   }
 
+  // #5886: concat, concat_ws, locate, position and truncate had no operand type check, so a wrong
+  // argument type failed in code generation with HTTP 500 instead of a 400 at analysis.
+  @Test
+  public void testConcatWithWrongType() {
+    getRelNode("source=EMP | eval x = concat(ENAME, 'z', ENAME) | fields x");
+    verifyQueryThrowsException(
+        "source=EMP | eval x = concat(EMPNO, 'z') | fields x",
+        "CONCAT function expects {[STRING]|[STRING,STRING]|[STRING,STRING,STRING]");
+  }
+
+  // Review (Kai): datetime operands are cast to string, as before the #5886 checker.
+  @Test
+  public void testConcatAcceptsDatetime() {
+    getRelNode("source=EMP | eval x = concat(ENAME, '-', HIREDATE) | fields x");
+    getRelNode("source=EMP | eval x = concat_ws('-', ENAME, HIREDATE) | fields x");
+  }
+
+  @Test
+  public void testConcatWsWithWrongType() {
+    getRelNode("source=EMP | eval x = concat_ws(',', ENAME, ENAME) | fields x");
+    verifyQueryThrowsException(
+        "source=EMP | eval x = concat_ws(',', ENAME, EMPNO) | fields x",
+        "CONCAT_WS function expects {[STRING,STRING]|[STRING,STRING,STRING]");
+  }
+
+  @Test
+  public void testLocateWithWrongType() {
+    getRelNode("source=EMP | eval x = locate('a', ENAME) | fields x");
+    getRelNode("source=EMP | eval x = locate('a', ENAME, 2) | fields x");
+    verifyQueryThrowsException(
+        "source=EMP | eval x = locate('a', EMPNO) | fields x",
+        "LOCATE function expects {[STRING,STRING]|[STRING,STRING,INTEGER]}, but got"
+            + " [STRING,SHORT]");
+  }
+
+  @Test
+  public void testPositionWithWrongType() {
+    getRelNode("source=EMP | eval x = position('a' IN ENAME) | fields x");
+    verifyQueryThrowsException(
+        "source=EMP | eval x = position('a' IN EMPNO) | fields x",
+        "POSITION function expects {[STRING,STRING]|[STRING,STRING,INTEGER]}, but got"
+            + " [STRING,SHORT]");
+  }
+
+  @Test
+  public void testTruncateWithWrongType() {
+    getRelNode("source=EMP | eval x = truncate(SAL, 1) | fields x");
+    verifyQueryThrowsException(
+        "source=EMP | eval x = truncate(HIREDATE, 1) | fields x",
+        "TRUNCATE function expects {[INTEGER]|[DOUBLE]|[INTEGER,INTEGER]|[DOUBLE,INTEGER]}, but"
+            + " got [DATE,INTEGER]");
+  }
+
   @Test
   public void testTimeDiffWithUdtInputType() {
     String strPpl =

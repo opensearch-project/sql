@@ -8,6 +8,7 @@ package org.opensearch.sql.opensearch.request;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -768,6 +769,62 @@ class AggregateAnalyzerTest {
                         .metricsParser(new SingleValueParser("filter_max"))
                         .build())))
         .verify();
+  }
+
+  private Aggregate createDedupAggregate(String sortField) {
+    AggregateCall dedupCall =
+        AggregateCall.create(
+            org.apache.calcite.sql.fun.SqlInternalOperators.LITERAL_AGG,
+            false,
+            false,
+            false,
+            List.of(
+                new org.apache.calcite.rex.RexBuilder(typeFactory)
+                    .makeExactLiteral(java.math.BigDecimal.ONE)),
+            ImmutableList.of(),
+            -1,
+            null,
+            RelCollations.EMPTY,
+            typeFactory.createSqlType(SqlTypeName.INTEGER),
+            "dedup");
+    Aggregate aggregate = createMockAggregate(List.of(dedupCall), ImmutableBitSet.of(0));
+    when(aggregate.getHints())
+        .thenReturn(
+            ImmutableList.of(
+                org.apache.calcite.rel.hint.RelHint.builder("AGG_ARGS")
+                    .hintOption("dedupSortFields", sortField + ":ASC")
+                    .build()));
+    return aggregate;
+  }
+
+  @Test
+  void analyze_dedupSortOnTextWithKeyword_sortsOnKeywordSubField()
+      throws ExpressionNotAnalyzableException {
+    AggregateAnalyzer.AggregateBuilderHelper helper =
+        new AggregateAnalyzer.AggregateBuilderHelper(rowType, fieldTypes, null, true, BUCKET_SIZE);
+    Pair<List<AggregationBuilder>, OpenSearchAggregationResponseParser> result =
+        AggregateAnalyzer.analyze(
+            createDedupAggregate("b"),
+            createMockProject(List.of(0, 1, 2, 3)),
+            List.of("a", "dedup"),
+            helper);
+    String json = result.getLeft().toString();
+    assertTrue(json.contains("\"sort\":[{\"b.keyword\""), json);
+  }
+
+  /** #6020: a text field without a keyword sub-field cannot be sorted on the shard. */
+  @Test
+  void analyze_dedupSortOnTextWithoutKeyword_isNotPushedDown() {
+    AggregateAnalyzer.AggregateBuilderHelper helper =
+        new AggregateAnalyzer.AggregateBuilderHelper(rowType, fieldTypes, null, true, BUCKET_SIZE);
+    assertThrows(
+        ExpressionNotAnalyzableException.class,
+        () ->
+            AggregateAnalyzer.analyze(
+                createDedupAggregate("c"),
+                createMockProject(List.of(0, 1, 2, 3)),
+                List.of("a", "dedup"),
+                helper));
   }
 
   @Test

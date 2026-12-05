@@ -73,7 +73,7 @@ public class UnifiedSqlV2SpecTest extends UnifiedQueryTestBase {
     givenQuery("SELECT * FROM catalog.employees WHERE age > '30'")
         .assertPlan(
             """
-            LogicalFilter(condition=[>(SAFE_CAST($2), 30.0E0)])
+            LogicalFilter(condition=[>(SAFE_CAST($2), 30)])
               LogicalTableScan(table=[[catalog, employees]])
             """);
   }

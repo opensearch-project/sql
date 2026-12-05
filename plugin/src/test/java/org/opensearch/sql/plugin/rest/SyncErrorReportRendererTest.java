@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import org.apache.calcite.runtime.CalciteException;
 import org.junit.Test;
 import org.opensearch.action.NoShardAvailableActionException;
 import org.opensearch.action.search.SearchPhaseExecutionException;
@@ -56,6 +57,16 @@ public class SyncErrorReportRendererTest {
             ErrorReport.wrap(exceeded).code(ErrorCode.RESOURCE_LIMIT_EXCEEDED).build()));
     assertEquals(
         "Too Many Requests", SyncErrorReportRenderer.renderErrorMap(exceeded).get("reason"));
+  }
+
+  @Test
+  public void calciteRuntimeArgumentErrorReturns400() {
+    // #6021, #5988: SqlFunctions reject an invalid argument value (locate start 0, a negative
+    // substring length) with a CalciteException.
+    CalciteException invalid =
+        new CalciteException("Substring error: negative substring length not allowed", null);
+    assertEquals(400, SyncErrorReportRenderer.statusCodeFor(invalid));
+    assertEquals(400, SyncErrorReportRenderer.statusCodeFor(ErrorReport.wrap(invalid).build()));
   }
 
   @Test

@@ -80,11 +80,16 @@ public class OpenSearchRelFieldTrimmer extends RelFieldTrimmer {
   @Override
   public TrimResult trimFields(
       LogicalValues values, ImmutableBitSet fieldsUsed, Set<RelDataTypeField> extraFields) {
+    final RelDataType rowType = values.getRowType();
+    final int fieldCount = rowType.getFieldCount();
+    // A Values with no columns (e.g. a global aggregate whose outputs were all trimmed) has nothing
+    // to trim, and Calcite's "keep the last field" fallback would compute range(-1, 0).
+    if (fieldCount == 0) {
+      return result(values, Mappings.createIdentity(0));
+    }
     if (!values.getTuples().isEmpty()) {
       return super.trimFields(values, fieldsUsed, extraFields);
     }
-    final RelDataType rowType = values.getRowType();
-    final int fieldCount = rowType.getFieldCount();
     // Zero-column records are illegal, so keep the last field if none is used, as Calcite does.
     if (fieldsUsed.isEmpty()) {
       fieldsUsed = ImmutableBitSet.range(fieldCount - 1, fieldCount);

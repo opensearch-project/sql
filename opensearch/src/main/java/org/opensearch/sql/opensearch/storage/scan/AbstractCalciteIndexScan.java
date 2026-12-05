@@ -472,8 +472,16 @@ public abstract class AbstractCalciteIndexScan extends TableScan implements Alia
                 case LAST -> "_last";
                 default -> null;
               };
+          // A text field is sorted on its keyword sub-field; without one the shard rejects the
+          // sort (#6020), so keep the sort in the engine like pushDownSort does.
+          String sortField =
+              OpenSearchTextType.toKeywordSubField(
+                  digest.getFieldName(), osIndex.getFieldTypes().get(digest.getFieldName()));
+          if (sortField == null) {
+            return null;
+          }
           sortBuilderSuppliers.add(
-              () -> SortBuilders.fieldSort(digest.getFieldName()).order(order).missing(missing));
+              () -> SortBuilders.fieldSort(sortField).order(order).missing(missing));
           continue;
         }
         RexNode sortExpr = digest.getEffectiveExpression(this);

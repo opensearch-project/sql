@@ -8,6 +8,7 @@ package org.opensearch.sql.expression.function;
 import static org.opensearch.sql.data.type.ExprCoreType.UNKNOWN;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -18,7 +19,9 @@ import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.commons.lang3.tuple.Pair;
 import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 import org.opensearch.sql.data.type.ExprCoreType;
@@ -83,7 +86,54 @@ public final class CoercionUtils {
     if (widestType == null) {
       return null; // No widest type found, return null
     }
-    return arguments.stream().map(arg -> cast(builder, widestType, arg)).toList();
+    // A DECIMAL operand has the same ExprType as DOUBLE, so cast() leaves it alone, while an
+    // INTEGER
+    // operand becomes a DOUBLE literal. Calcite's range merging (RexSimplify Sarg) then compares a
+    // BigDecimal with a Double and throws ClassCastException (#5989). Cast DECIMAL too when a
+    // STRING
+    // operand forces the common type to DOUBLE.
+    boolean stringToDouble = widestType == ExprCoreType.DOUBLE && hasString(arguments);
+    return arguments.stream()
+        .map(
+            arg ->
+                stringToDouble && numericStringLiteral(arg) != null
+                    ? builder.makeExactLiteral(numericStringLiteral(arg))
+                    : stringToDouble && arg.getType().getSqlTypeName() == SqlTypeName.DECIMAL
+                        ? builder.makeCast(
+                            OpenSearchTypeFactory.convertExprTypeToRelDataType(widestType),
+                            arg,
+                            true,
+                            true)
+                        : cast(builder, widestType, arg))
+        .toList();
+  }
+
+  /**
+   * The value of a numeric string literal, else null. A string literal cast to DOUBLE is folded to
+   * a literal of another Java class than a number literal beside it, and range merging then throws
+   * ClassCastException (review M2 of #5989), so comparisons use the plain number, as for {@code d >
+   * 2}. A non-numeric string keeps its SAFE_CAST (null).
+   */
+  private static @Nullable BigDecimal numericStringLiteral(RexNode arg) {
+    if (!(arg instanceof RexLiteral literal)
+        || !SqlTypeName.CHAR_TYPES.contains(literal.getType().getSqlTypeName())) {
+      return null;
+    }
+    try {
+      BigDecimal value = new BigDecimal(literal.getValueAs(String.class));
+      // Exponent strings ('1e3') have a negative scale, which DECIMAL cannot hold: write them out.
+      if (value.scale() < 0) {
+        if (value.precision() - value.scale() > 18) {
+          return null; // also keeps '1e999999999' from being expanded
+        }
+        value = value.setScale(0, java.math.RoundingMode.UNNECESSARY);
+      }
+      // A value beyond a long is typed BIGINT by makeExactLiteral and read wrongly: keep the
+      // DOUBLE path.
+      return value.precision() <= 18 ? value : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /**

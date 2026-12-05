@@ -13,7 +13,6 @@ import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.core.TableScan;
-import org.apache.calcite.rel.rules.CoreRules;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRules;
 
 /** Relational expression representing a scan of an OpenSearch type. */
@@ -33,9 +32,5 @@ public abstract class OpenSearchTableScan extends TableScan implements Enumerabl
     for (RelOptRule rule : OpenSearchRules.OPEN_SEARCH_OPT_RULES) {
       planner.addRule(rule);
     }
-
-    // remove this rule otherwise opensearch can't correctly interpret approx_count_distinct()
-    // it is converted to cardinality aggregation in OpenSearch
-    planner.removeRule(CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES);
   }
 }

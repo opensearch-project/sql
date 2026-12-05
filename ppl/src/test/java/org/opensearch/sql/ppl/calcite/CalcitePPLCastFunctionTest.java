@@ -145,4 +145,59 @@ public class CalcitePPLCastFunctionTest extends CalcitePPLAbstractTest {
     RelNode root = getRelNode(ppl);
     verifyResult(root, "d=1.0; f=0.0\n");
   }
+
+  // #6014: SAFE_CAST over a CASE operand failed to compile ("non-final local variable")
+  @Test
+  public void testChainedCastOfBooleanToNumbers() {
+    String ppl =
+        "source=EMP | where EMPNO in (7369, 7499, 7844) | eval a = cast(cast(COMM > 0 as int) as"
+            + " long), b = cast(cast(COMM > 0 as int) as double), c = cast(cast(COMM > 0 as double)"
+            + " as long), d = cast(cast(COMM > 0 as int) as string) | fields EMPNO, a, b, c, d";
+    RelNode root = getRelNode(ppl);
+    String expectedResult =
+        ""
+            + "EMPNO=7369; a=null; b=null; c=null; d=null\n"
+            + "EMPNO=7499; a=1; b=1.0; c=1; d=1\n"
+            + "EMPNO=7844; a=0; b=0.0; c=0; d=0\n";
+    verifyResult(root, expectedResult);
+  }
+
+  // Review M1: the CASE branches unify to double, so the string form of the int branch is 0.0
+  @Test
+  public void testCastOfMixedNumericCaseToStringKeepsCaseType() {
+    String ppl =
+        "source=EMP | where EMPNO in (7499, 7844) | eval x = cast(case(COMM > 0, cast(COMM as"
+            + " double) else 0) as string) | fields EMPNO, x";
+    RelNode root = getRelNode(ppl);
+    verifyResult(root, "EMPNO=7499; x=300.0\nEMPNO=7844; x=0.0\n");
+  }
+
+  // #6014 sibling: any CASE operand, not only the boolean rewrite
+  @Test
+  public void testCastOfCaseExpression() {
+    String ppl =
+        "source=EMP | where EMPNO in (7369, 7499) | eval a = cast(case(COMM > 0, 5 else 6) as"
+            + " long), b = cast(case(COMM > 0, '7' else 'x') as int) | fields EMPNO, a, b";
+    RelNode root = getRelNode(ppl);
+    verifyResult(root, "EMPNO=7369; a=6; b=null\nEMPNO=7499; a=5; b=7\n");
+  }
+
+  // #6015: conversion.md lists datetime to NUMBER as N/A; the cast used to return null
+  @Test
+  public void testCastDatetimeToNumberIsRejected() {
+    for (String expr :
+        new String[] {
+          "cast(HIREDATE as long)",
+          "cast(HIREDATE as double)",
+          "cast(cast(HIREDATE as timestamp) as int)",
+          "cast(cast(HIREDATE as time) as float)"
+        }) {
+      try {
+        RelNode root = getRelNode("source=EMP | eval a = " + expr + " | fields a");
+        fail("expected error, got " + root);
+      } catch (Exception e) {
+        assertThat(e.getMessage(), containsString("Cannot cast"));
+      }
+    }
+  }
 }
