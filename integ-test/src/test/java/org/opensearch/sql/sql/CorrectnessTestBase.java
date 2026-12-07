@@ -8,6 +8,7 @@ package org.opensearch.sql.sql;
 import static java.util.Collections.emptyMap;
 
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakScope;
+import org.apache.hc.core5.http.HttpHost;
 import org.json.JSONObject;
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -84,7 +85,18 @@ public abstract class CorrectnessTestBase extends RestIntegTestCase {
 
   /** Use OpenSearch cluster initialized by OpenSearch Gradle task. */
   private DBConnection getOpenSearchConnection() {
-    String openSearchHost = client().getNodes().get(0).getHost().toString();
+    HttpHost host = client().getNodes().get(0).getHost();
+    // Build the authority from host components rather than HttpHost#toString(): since httpcore5
+    // 5.5 toString() unconditionally brackets an IPv6 literal, and the node hostname is already
+    // bracketed (e.g. "[::1]"), concatenating it yields a malformed "[[::1]]" that the JDBC
+    // driver's URI parser rejects. Normalize to exactly one pair of brackets for IPv6 literals
+    // and leave IPv4/hostnames untouched.
+    String hostName = host.getHostName();
+    if (hostName.startsWith("[") && hostName.endsWith("]")) {
+      hostName = hostName.substring(1, hostName.length() - 1);
+    }
+    String authority = hostName.contains(":") ? "[" + hostName + "]" : hostName;
+    String openSearchHost = host.getSchemeName() + "://" + authority + ":" + host.getPort();
     return new OpenSearchConnection("jdbc:opensearch://" + openSearchHost, client());
   }
 
