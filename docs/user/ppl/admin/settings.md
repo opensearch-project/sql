@@ -549,15 +549,15 @@ Expected output:
 
 ### Description
 
-This setting controls whether completed PPL queries are recorded into Query Insights Top N. When enabled, the PPL plugin reports each PPL query it runs through `_plugins/_ppl` to the Query Insights plugin when the query finishes: its query text, latency, CPU, memory, whether it failed, and, on a security-enabled cluster, the requesting user. It also tags the DSL searches the query runs, so Query Insights lists them as the query's sub-queries.
+This setting controls whether completed PPL queries are recorded into Query Insights Top N. When enabled, the PPL plugin reports each PPL query it runs through `_plugins/_ppl` to the Query Insights plugin when the query finishes: its query text, latency, CPU, memory, whether it failed, and, on a security-enabled cluster, the requesting user. It also tags the DSL searches the query runs. Query Insights doesn't record those searches on their own: it adds their CPU, memory, indices and shard counts to the query's record, and lists them there under `child_searches`, which holds how many there were and the first 100 of them.
 
-These are not recorded: `explain` (on the `_explain` endpoint or in the query text), `analyze`, asynchronous submissions, queries routed to the analytics engine, queries that fail to parse, and a PPL query that starts inside another one, whose searches belong to the outer query.
+These are not recorded: `explain` (on the `_explain` endpoint or in the query text), `analyze`, asynchronous submissions, queries routed to the analytics engine, queries that fail to parse, and a PPL query that starts inside another one, whose searches belong to the outer query. Query Insights also leaves out a query if any of its searches reads an index in `search.insights.top_queries.excluded_indices`, as it does a DSL search on that index, and it doesn't record the points in time a query opens to read an index in batches.
 
-1. The default value is false (opt-in).
+1. The default value is true. Set it to false to stop recording PPL queries.
 2. This setting is node scope, matching the rest of the `search.insights.top_queries.*` family.
 3. It is dynamic: update it through the cluster settings API, as in the example below.
 
-Note on query text and user identity: the record stores the query as it was submitted, including any literal values in it, the same way Query Insights stores the source of a DSL search. When a security plugin is installed, the record also includes the requesting user (username, roles, backend roles). Who can see these in Top N results is governed by the Query Insights plugin's own RBAC filter, `search.insights.top_queries.filter_by_mode` — default `none` (no per-user filtering), `username` (a user sees only their own queries; admins see all), or `backend_roles`. Set it to `username` or `backend_roles` if other users' queries and identities should not be visible to every Top N reader.
+Note on query text and user identity: the record stores the query as it was submitted, including any literal values in it, in `query_text`. Like the source of a DSL search, it's cut to `search.insights.top_queries.max_source_length`, and `source_truncated` says whether it was. A PPL record has no DSL body, so `source` is null in Top N responses. If the request has an `X-Opaque-Id` header and the query runs at least one search, the record keeps the header under `labels`, as a DSL search's record does. Query Insights takes it from those searches, so a query that runs none, such as one that fails in analysis, has empty `labels`. When a security plugin is installed, the record also includes the requesting user (username, roles, backend roles). Who can see these in Top N results is governed by the Query Insights plugin's own RBAC filter, `search.insights.top_queries.filter_by_mode` — default `none` (no per-user filtering), `username` (a user sees only their own queries; admins see all), or `backend_roles`. Set it to `username` or `backend_roles` if other users' queries and identities should not be visible to every Top N reader.
 
 Note on CPU and memory: the PPL plugin reports the CPU time and the bytes allocated by the query's own engine threads, the same values `_tasks` shows for the PPL task. Query Insights adds the CPU and memory of the searches the query ran, so the figures in Top N cover the whole query. OpenSearch records these only while the cluster setting `task_resource_tracking.enabled` is on (the default). With it off, a PPL record reports 0 CPU and 0 memory.
 
@@ -565,12 +565,12 @@ Note: This setting is **registered by the Query Insights plugin** (it belongs to
 
 ### Example
 
-With the Query Insights plugin installed, you can enable PPL recording like this:
+With the Query Insights plugin installed, you can turn PPL recording off like this:
 
 ```shell
 curl -sS -H 'Content-Type: application/json' \
 -X PUT localhost:9200/_cluster/settings \
--d '{"persistent" : {"search.insights.top_queries.ppl.enabled" : "true"}}'
+-d '{"persistent" : {"search.insights.top_queries.ppl.enabled" : "false"}}'
 ```
 
 This example is not executed as part of the documentation tests because the setting is registered by the Query Insights plugin, which is not installed in the PPL documentation test cluster.

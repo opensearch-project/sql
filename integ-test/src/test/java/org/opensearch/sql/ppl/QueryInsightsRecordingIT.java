@@ -7,25 +7,34 @@ package org.opensearch.sql.ppl;
 
 import static org.opensearch.sql.plugin.rest.RestPPLQueryAction.QUERY_API_ENDPOINT;
 import static org.opensearch.sql.util.QueryInsightsRecords.PPL_ENABLED;
-import static org.opensearch.sql.util.QueryInsightsRecords.awaitChildren;
+import static org.opensearch.sql.util.QueryInsightsRecords.childSearchCountOf;
+import static org.opensearch.sql.util.QueryInsightsRecords.childSearchesOf;
 import static org.opensearch.sql.util.QueryInsightsRecords.indicesOf;
 import static org.opensearch.sql.util.QueryInsightsRecords.isPpl;
 import static org.opensearch.sql.util.QueryInsightsRecords.measurement;
 import static org.opensearch.sql.util.QueryInsightsRecords.pplRecordFor;
+import static org.opensearch.sql.util.QueryInsightsRecords.readsIndex;
+import static org.opensearch.sql.util.QueryInsightsRecords.stringsOf;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.opensearch.client.Request;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.ResponseException;
+import org.opensearch.sql.plugin.transport.PPLQueryAction;
 import org.opensearch.sql.util.QueryInsightsRecords;
 
 /**
@@ -47,6 +56,10 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
 
   private static final AtomicInteger BARRIER_SEQ = new AtomicInteger();
 
+  private static final String EXCLUDED_INDICES = "search.insights.top_queries.excluded_indices";
+
+  private static final String MAX_SOURCE_LENGTH = "search.insights.top_queries.max_source_length";
+
   @Override
   public void init() throws Exception {
     super.init();
@@ -62,12 +75,21 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
 
     JSONObject record = awaitPplRecord("qi_it_success");
     assertFalse(record.getBoolean("failed"));
-    // As written, literal included, the way a DSL search's source is recorded.
-    assertEquals("source=qi_it_success | where v > 1 | fields v", record.getString("source"));
-    assertTrue(
-        "parent marker must be <source>:<nodeId>:<taskId>, was "
-            + record.optString("parent_marker"),
-        record.optString("parent_marker").matches("PPL:[^:]+:\\d+"));
+    // As written, literal included, in query_text. Readers parse source as a DSL body.
+    assertEquals("source=qi_it_success | where v > 1 | fields v", record.getString("query_text"));
+    assertFalse(record.getBoolean("source_truncated"));
+    // No DSL body: a response writes source as null, which older Dashboards can parse.
+    assertTrue("a PPL record has no source", record.has("source") && record.isNull("source"));
+    // What its searches read, as a DSL search's record has.
+    assertEquals(Set.of("qi_it_success"), indicesOf(record));
+    assertTrue(record.getInt("total_shards") >= 1);
+    assertEquals("query_then_fetch", record.getString("search_type"));
+    // The search it ran is listed in its record, with the index it read.
+    List<JSONObject> searches = childSearchesOf(record);
+    assertFalse("no searches listed", searches.isEmpty());
+    for (JSONObject search : searches) {
+      assertEquals(Set.of("qi_it_success"), stringsOf(search.optJSONArray("indices")));
+    }
     assertTrue(record.getLong("timestamp") >= CLASS_START_MILLIS);
     // The plugin measures its own threads; zero here means the accounting never ran.
     assertTrue(measurement(record, "cpu") > 0);
@@ -127,10 +149,36 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
     awaitBarrier();
     assertNoPplRecord("qi_it_gated");
     // The search it ran is still recorded as an ordinary query: with the gate off no parent marker
-    // is stamped, so it is nobody's child and stays in the Top N overview.
-    JSONObject search =
-        awaitRecord(r -> !isPpl(r) && indicesOf(r).contains("qi_it_gated"), "native search");
-    assertFalse(search.optBoolean("is_child", false));
+    // is stamped, so it belongs to no query and is in Top N on its own.
+    awaitRecord(r -> !isPpl(r) && indicesOf(r).contains("qi_it_gated"), "native search");
+  }
+
+  @Test
+  public void queryKeepsTheOpaqueIdOfItsRequest() throws Exception {
+    indexWithDocs("qi_it_opaque");
+    Request request = new Request("POST", QUERY_API_ENDPOINT);
+    request.setJsonEntity("{\"query\": \"source=qi_it_opaque | where v > 1 | fields v\"}");
+    request.setOptions(RequestOptions.DEFAULT.toBuilder().addHeader("X-Opaque-Id", "qi-it-app"));
+    client().performRequest(request);
+
+    JSONObject record = awaitPplRecord("qi_it_opaque");
+    // As a DSL search's record keeps it: the query's searches carry the request's header.
+    assertEquals("qi-it-app", record.getJSONObject("labels").getString("X-Opaque-Id"));
+  }
+
+  @Test
+  public void queryThatRunsNoSearchKeepsNoOpaqueId() throws Exception {
+    Request request = new Request("POST", QUERY_API_ENDPOINT);
+    request.setJsonEntity("{\"query\": \"source=qi_it_opaque_missing | fields v\"}");
+    request.setOptions(RequestOptions.DEFAULT.toBuilder().addHeader("X-Opaque-Id", "qi-it-app"));
+    expectThrows(ResponseException.class, () -> client().performRequest(request));
+
+    // It fails in analysis, before it runs a search, and Query Insights takes the header from the
+    // query's searches.
+    JSONObject record = awaitPplRecord("qi_it_opaque_missing");
+    assertTrue(record.getBoolean("failed"));
+    JSONObject labels = record.optJSONObject("labels");
+    assertTrue("labels " + labels, labels == null || !labels.has("X-Opaque-Id"));
   }
 
   @Test
@@ -148,29 +196,70 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
   }
 
   @Test
-  public void childSearchesCarryTheParentMarker() throws Exception {
+  public void searchesAreListedInTheQuerysRecord() throws Exception {
     indexWithDocs("qi_it_join_left");
     indexWithDocs("qi_it_join_right");
     executeQuery(
         "source=qi_it_join_left | join left=l right=r on l.k = r.k qi_it_join_right"
             + " | fields l.v, r.v");
 
-    JSONObject parent = awaitPplRecord("qi_it_join_left");
+    JSONObject record = awaitPplRecord("qi_it_join_left");
 
-    List<JSONObject> children = awaitChildren(client(), parent.getString("parent_marker"), 2);
-    Set<String> childIndices = new HashSet<>();
-    for (JSONObject child : children) {
-      assertTrue(child.getBoolean("is_child"));
-      assertEquals("DSL", child.getString("query_source"));
-      // Stamped with the query's start, the record never sorts after the searches it spawned; a
-      // completion-time stamp could put it in a later Top N window than its children.
+    List<JSONObject> searches = childSearchesOf(record);
+    assertTrue("searches listed: " + searches, searches.size() >= 2);
+    assertEquals(searches.size(), childSearchCountOf(record));
+    Set<String> searchIndices = new HashSet<>();
+    for (JSONObject search : searches) {
+      // Stamped with the query's start, the record never sorts after the searches it ran.
       assertTrue(
-          "parent " + parent.getLong("timestamp") + " after child " + child.getLong("timestamp"),
-          parent.getLong("timestamp") <= child.getLong("timestamp"));
-      childIndices.addAll(indicesOf(child));
+          "query " + record.getLong("timestamp") + " after search " + search.getLong("timestamp"),
+          record.getLong("timestamp") <= search.getLong("timestamp"));
+      assertFalse(search.getBoolean("failed"));
+      searchIndices.addAll(stringsOf(search.optJSONArray("indices")));
     }
-    // The record names no indices; its searches carry the join's two sides.
-    assertEquals(Set.of("qi_it_join_left", "qi_it_join_right"), childIndices);
+    // Its searches carry the join's two sides, and the record names both.
+    assertEquals(Set.of("qi_it_join_left", "qi_it_join_right"), searchIndices);
+    assertEquals(searchIndices, indicesOf(record));
+    // They're listed in the record only, not as queries of their own.
+    assertTrue(
+        topQueries(r -> !isPpl(r) && !Collections.disjoint(indicesOf(r), searchIndices)).isEmpty());
+  }
+
+  @Test
+  public void queryReadingAnExcludedIndexIsNotRecorded() throws Exception {
+    indexWithDocs("qi_it_excluded_left");
+    indexWithDocs("qi_it_excluded_right");
+    QueryInsightsRecords.putPersistentSettings(
+        client(), Map.of(EXCLUDED_INDICES, "qi_it_excluded_right"));
+    try {
+      // Only the join's second side is excluded. As for a DSL search, one excluded index leaves the
+      // whole query out.
+      executeQuery(
+          "source=qi_it_excluded_left | join left=l right=r on l.k = r.k qi_it_excluded_right"
+              + " | fields l.v, r.v");
+      awaitBarrier();
+    } finally {
+      QueryInsightsRecords.resetPersistentSetting(client(), EXCLUDED_INDICES);
+    }
+
+    assertNoPplRecord("qi_it_excluded_left");
+  }
+
+  @Test
+  public void queryTextIsCutToMaxSourceLength() throws Exception {
+    indexWithDocs("qi_it_short_source");
+    String kept = "source=qi_it_short_source";
+    QueryInsightsRecords.putPersistentSettings(
+        client(), Map.of(MAX_SOURCE_LENGTH, String.valueOf(kept.length())));
+    try {
+      executeQuery(kept + " | where v > 1 | fields v");
+
+      JSONObject record = awaitPplRecord("qi_it_short_source");
+      assertEquals(kept, record.getString("query_text"));
+      assertTrue(record.getBoolean("source_truncated"));
+    } finally {
+      QueryInsightsRecords.resetPersistentSetting(client(), MAX_SOURCE_LENGTH);
+    }
   }
 
   @Test
@@ -184,12 +273,12 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
     executeQuery(String.format(Locale.ROOT, query, "qi_it_cost_warmup"));
     QueryInsightsRecords.indexWithDocs(client(), "qi_it_cost", 50_000);
     executeQuery(String.format(Locale.ROOT, query, "qi_it_cost"));
-    String marker = awaitPplRecord("qi_it_cost").getString("parent_marker");
+    JSONObject record = awaitPplRecord("qi_it_cost");
     long cpu = 0;
     long memory = 0;
-    for (JSONObject search : awaitChildren(client(), marker, 1)) {
-      cpu += measurement(search, "cpu");
-      memory += measurement(search, "memory");
+    for (JSONObject search : childSearchesOf(record)) {
+      cpu += search.getLong("cpu_nanos");
+      memory += search.getLong("memory_bytes");
     }
     // The check below proves the roll-up only while the search outweighs the engine (about 23 MB
     // to 1 MB when written); fail rather than pass without proving anything.
@@ -198,24 +287,12 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
         memory > 5_000_000);
     // Query Insights adds the cost of the searches to the query's record, so Top N ranks the query
     // by what it cost as a whole.
-    long searchCpu = cpu;
-    long searchMemory = memory;
-    assertBusy(
-        () -> {
-          JSONObject record = awaitPplRecord("qi_it_cost");
-          assertTrue(
-              "record memory "
-                  + measurement(record, "memory")
-                  + " B, search "
-                  + searchMemory
-                  + " B",
-              measurement(record, "memory") >= searchMemory);
-          assertTrue(
-              "record CPU " + measurement(record, "cpu") + " ns, search " + searchCpu + " ns",
-              measurement(record, "cpu") >= searchCpu);
-        },
-        60,
-        TimeUnit.SECONDS);
+    assertTrue(
+        "record memory " + measurement(record, "memory") + " B, search " + memory + " B",
+        measurement(record, "memory") >= memory);
+    assertTrue(
+        "record CPU " + measurement(record, "cpu") + " ns, search " + cpu + " ns",
+        measurement(record, "cpu") >= cpu);
   }
 
   @Test
@@ -228,18 +305,50 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
             + " | fields l.v, r.v");
 
     JSONObject record = awaitPplRecord("qi_it_finished_left");
-    String marker = record.getString("parent_marker");
-    // Live Queries lists the running query under its own task, <nodeId>:<taskId>, which is the
-    // marker without its source; the finished entry must keep that id for the dashboard to follow.
-    String liveQueryId = marker.substring(marker.indexOf(':') + 1);
-    JSONObject finished = QueryInsightsRecords.awaitFinishedQuery(client(), liveQueryId);
+    JSONObject finished = QueryInsightsRecords.awaitFinishedQuery(client(), record.getString("id"));
     assertEquals("completed", finished.getString("status"));
-    assertEquals(record.getString("id"), finished.getString("top_n_id"));
-    // Its two searches are folded into its entry, as Live Queries shows them, not listed alone.
+    // Live Queries lists the running query under its own task, <nodeId>:<taskId>, on the node that
+    // ran it; the finished entry must keep that id for the dashboard to follow. Its searches have
+    // ids of the same form on the same node, so the next test checks the id itself.
+    assertTrue(
+        "finished query id " + finished.getString("id") + ", node " + record.getString("node_id"),
+        finished.getString("id").matches(Pattern.quote(record.getString("node_id")) + ":\\d+"));
+    // Its searches are in its entry, as Live Queries shows them, not listed alone.
+    assertEquals(childSearchCountOf(record), childSearchCountOf(finished));
+    assertTrue(childSearchCountOf(finished) >= 2);
+    Set<String> joined = Set.of("qi_it_finished_left", "qi_it_finished_right");
     for (JSONObject entry : QueryInsightsRecords.finishedQueries(client())) {
-      assertNotEquals(
-          "search listed on its own: " + entry, marker, entry.optString("derived_from"));
+      assertFalse(
+          "search listed on its own: " + entry,
+          !isPpl(entry) && !Collections.disjoint(indicesOf(entry), joined));
     }
+  }
+
+  @Test
+  public void finishedQueryKeepsTheIdLiveQueriesListedItUnderWhileItRan() throws Exception {
+    QueryInsightsRecords.finishedQueries(client()); // the cache records nothing until first read
+    // Ten documents per search over a serial scan, so the query runs for a few seconds.
+    String index = "qi_it_finished_live";
+    AsyncPPLTestHelpers.createIndex(client(), index, 10_000);
+    String query =
+        "source="
+            + index
+            + " | streamstats count() as running_count | stats max(running_count) as total";
+
+    String liveId;
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<JSONObject> run = executor.submit(() -> executeQuery(query));
+      liveId = awaitLivePplQuery(index, run);
+      run.get(60, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    JSONObject record = awaitPplRecord(index);
+    JSONObject finished = QueryInsightsRecords.awaitFinishedQuery(client(), record.getString("id"));
+    // The id the dashboard followed while the query ran, which is its own task's.
+    assertEquals(liveId, finished.getString("id"));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -258,6 +367,31 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
 
   private static JSONObject awaitPplRecord(String index) throws Exception {
     return awaitRecord(pplRecordFor(index), "PPL record for " + index);
+  }
+
+  /**
+   * The id Live Queries lists the PPL query that reads {@code index} under while {@code run} runs
+   * it, as the dashboard reads it: the query's task, {@code <nodeId>:<taskId>}.
+   */
+  private static String awaitLivePplQuery(String index, Future<?> run) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < deadline) {
+      for (JSONObject live : QueryInsightsRecords.liveQueries(client())) {
+        JSONObject task = live.optJSONObject("coordinator_task");
+        // A PPL task is described by its query text.
+        if (task != null
+            && PPLQueryAction.NAME.equals(task.optString("action"))
+            && readsIndex(task.optString("description"), index)) {
+          assertEquals("its own task", task.getString("task_id"), live.getString("id"));
+          return live.getString("id");
+        }
+      }
+      assertFalse(
+          "the query ended before Live Queries listed it; index more documents", run.isDone());
+      Thread.sleep(50);
+    }
+    fail("Live Queries never listed the PPL query on " + index);
+    return null; // unreachable
   }
 
   private static void assertNoPplRecord(String index) throws Exception {

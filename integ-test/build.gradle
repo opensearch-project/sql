@@ -225,8 +225,8 @@ configurations.all {
 
 configurations {
     zipArchive
-    // Resolved only by integTestWithQueryInsights, so no other task depends on a Query Insights
-    // snapshot being published.
+    // Resolved only by the integTestWithQueryInsights* tasks. From 3.11 `check` and
+    // integTestWithSecurity run them, so they need a Query Insights snapshot of the same version.
     queryInsightsZip {
         transitive = false
     }
@@ -939,9 +939,15 @@ task workerPoolSaturationIT(type: RestIntegTestTask) {
 
 check.dependsOn workerPoolSaturationIT
 
-// Asserts that PPL queries are recorded into Query Insights. Not part of `check` yet: the published
-// Query Insights snapshot does not include the PPL consumer until that change merges there, so run
-// it against a local build until then:
+// Whether this version's Query Insights snapshot has the PPL consumer the integTestWithQueryInsights*
+// tasks test (opensearch-project/query-insights#717). It ships from 3.11; before that, they need a
+// local Query Insights build with the consumer that targets this version, since a build of Query
+// Insights main targets 3.11 and won't install.
+def queryInsightsHasPplConsumer =
+    org.opensearch.gradle.Version.fromString(opensearch_version).onOrAfter('3.11.0')
+
+// Asserts that PPL queries are recorded into Query Insights, end to end. Part of `check` from 3.11
+// (see queryInsightsHasPplConsumer). To run it against a local Query Insights build:
 //   ./gradlew :integ-test:integTestWithQueryInsights -PqueryInsightsZip=/path/to/query-insights.zip
 task integTestWithQueryInsights(type: RestIntegTestTask) {
     useCluster testClusters.integTestWithQueryInsights
@@ -962,8 +968,14 @@ task integTestWithQueryInsights(type: RestIntegTestTask) {
     }
 }
 
+if (queryInsightsHasPplConsumer) {
+    check.dependsOn integTestWithQueryInsights
+}
+
 // The reporting path on a secured cluster: whose identity a record carries and who can read it
-// back. Not part of `check` yet, for the same reason as integTestWithQueryInsights:
+// back. It can't be part of `check`: like integTestWithSecurity, it gets the security plugin only
+// when a task named with "Security" is on the command line (see isSecurityTask). So from 3.11 it
+// runs after integTestWithSecurity, which CI's security IT jobs run. To run it on its own:
 //   ./gradlew :integ-test:integTestWithQueryInsightsAndSecurity -PqueryInsightsZip=/path/to.zip
 task integTestWithQueryInsightsAndSecurity(type: RestIntegTestTask) {
     useCluster testClusters.integTestWithQueryInsightsAndSecurity
@@ -1055,6 +1067,11 @@ task integTestWithSecurity(type: RestIntegTestTask) {
     filter {
         includeTestsMatching 'org.opensearch.sql.security.*'
     }
+}
+
+// Runs whether integTestWithSecurity passes or fails, and fails the build if it fails.
+if (queryInsightsHasPplConsumer) {
+    integTestWithSecurity.finalizedBy integTestWithQueryInsightsAndSecurity
 }
 
 // analogous to the plugin project's `run` task but with a demo config for testing roles.
