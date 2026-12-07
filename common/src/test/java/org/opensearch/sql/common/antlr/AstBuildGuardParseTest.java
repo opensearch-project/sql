@@ -109,6 +109,50 @@ class AstBuildGuardParseTest {
     assertEquals(AstBuildGuard.DEFAULT_MAX_DEPTH, AstBuildGuard.maxParseNesting(settings));
   }
 
+  @Test
+  void aConsecutiveNotChainIsBounded() {
+    int limit = 10;
+    AstBuildGuard.checkNesting("WHERE " + "NOT ".repeat(limit) + "a = 1", limit);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                AstBuildGuard.guardParse(
+                    "WHERE " + "NOT ".repeat(limit + 1) + "a = 1", limit, () -> fail("no parse")));
+    assertEquals(AstBuildGuard.TOO_DEEP, e.getMessage());
+  }
+
+  @Test
+  void scatteredNotsDoNotAccumulate() {
+    // Each NOT binds to its own operand, so depth stays 1 however many there are.
+    int limit = 10;
+    AstBuildGuard.checkNesting("NOT a = 1 AND ".repeat(limit * 3) + "NOT z = 1", limit);
+  }
+
+  @Test
+  void anExclamationChainIsBounded() {
+    int limit = 10;
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                AstBuildGuard.guardParse(
+                    "!".repeat(limit + 1) + "a", limit, () -> fail("no parse")));
+    assertEquals(AstBuildGuard.TOO_DEEP, e.getMessage());
+  }
+
+  @Test
+  void unaryRunAndBracketsCombine() {
+    int limit = 10;
+    // 6 NOTs + 5 open brackets = depth 11 > 10.
+    String q = "NOT ".repeat(6) + "(".repeat(5) + "a";
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AstBuildGuard.guardParse(q, limit, () -> fail("no parse")));
+    assertEquals(AstBuildGuard.TOO_DEEP, e.getMessage());
+  }
+
   private static Object recurseForever() {
     return recurseForever();
   }
