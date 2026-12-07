@@ -7,6 +7,8 @@ package org.opensearch.sql.common.antlr;
 
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.utils.StringUtils;
 
@@ -19,6 +21,8 @@ import org.opensearch.sql.common.utils.StringUtils;
  */
 @RequiredArgsConstructor
 public final class AstBuildGuard {
+
+  private static final Logger LOG = LogManager.getLogger(AstBuildGuard.class);
 
   public static final int DEFAULT_MAX_DEPTH = 1000;
 
@@ -89,7 +93,9 @@ public final class AstBuildGuard {
     try {
       return parse.get();
     } catch (StackOverflowError e) {
-      throw new IllegalArgumentException(TOO_DEEP);
+      // A long operator chain with no brackets can slip past checkNesting's bound and still
+      // overflow here; this is the last line of defence before the node would exit.
+      throw tooDeep();
     }
   }
 
@@ -111,47 +117,90 @@ public final class AstBuildGuard {
   }
 
   /**
-   * Fails if {@code query} nests brackets ({@code ( [ {}) deeper than {@code maxNesting}. A {@code
-   * maxNesting} of {@code 0} or less disables the check. Brackets inside quoted strings and
-   * back-quoted identifiers are not counted; the ANTLR lexers that follow treat a backslash as
-   * escaping the next character inside a quoted span and a doubled quote as a quote, and this reads
-   * them the same way.
+   * Fails if {@code query} would drive the parser deeper than {@code maxNesting} levels of
+   * recursive descent, counting both bracket nesting ({@code ( [ {}) and runs of consecutive unary
+   * prefix operators ({@code NOT}, {@code !}). A {@code maxNesting} of {@code 0} or less disables
+   * the check. It does not bound every pathological shape (e.g. a long binary chain such as {@code
+   * a OR a OR ...}); the {@link StackOverflowError} catch in {@link #guardParse(String, int,
+   * Supplier)} remains the backstop for those.
    *
    * @param query the query text, may be null
-   * @param maxNesting the deepest bracket nesting allowed; {@code 0} or less disables the check
+   * @param maxNesting the deepest nesting allowed; {@code 0} or less disables the check
    * @throws IllegalArgumentException if the query is nested too deeply
    */
   public static void checkNesting(String query, int maxNesting) {
     if (maxNesting > 0 && query != null && deepestNesting(query, maxNesting) > maxNesting) {
-      throw new IllegalArgumentException(TOO_DEEP);
+      throw tooDeep();
     }
   }
 
+  /** Logs that a query was rejected for excessive nesting and builds the client error. */
+  private static IllegalArgumentException tooDeep() {
+    LOG.warn(
+        "Rejected a query nested too deeply to parse safely (plugins.query.max_expression_depth).");
+    return new IllegalArgumentException(TOO_DEEP);
+  }
+
   /**
-   * Deepest bracket nesting outside quoted spans. A doubled quote closes and reopens the span,
-   * which counts the same as an escaped quote. Stops early once over {@code limit}.
+   * Deepest parser recursion the query forces: bracket nesting plus runs of consecutive unary
+   * prefix operators ({@code NOT}, {@code !}), each of which adds one level of recursive-descent
+   * parsing. A unary run resets once an operand is seen, so unrelated {@code NOT}s across a flat
+   * list do not accumulate. Brackets inside quoted strings and back-quoted identifiers are not
+   * counted; a backslash escapes the next character inside single/double quotes only (the ANTLR
+   * lexers do not treat it as an escape inside back-quotes), and a doubled quote closes and reopens
+   * the span. Stops early once over {@code limit}.
    */
   private static int deepestNesting(String query, int limit) {
-    int nesting = 0;
+    int brackets = 0;
+    int unaryRun = 0;
     int deepest = 0;
     char quote = 0;
+    int wordStart = -1;
     for (int i = 0; i < query.length() && deepest <= limit; i++) {
       char c = query.charAt(i);
       if (quote != 0) {
-        if (c == '\\') {
+        if (c == '\\' && quote != '`') {
           i++;
         } else if (c == quote) {
           quote = 0;
         }
-      } else if (c == '\'' || c == '"' || c == '`') {
+        continue;
+      }
+      if (Character.isLetterOrDigit(c) || c == '_') {
+        if (wordStart < 0) {
+          wordStart = i;
+        }
+        continue;
+      }
+      if (wordStart >= 0) {
+        if (isNot(query, wordStart, i)) {
+          deepest = Math.max(deepest, brackets + ++unaryRun);
+        } else {
+          unaryRun = 0;
+        }
+        wordStart = -1;
+      }
+      if (c == '\'' || c == '"' || c == '`') {
         quote = c;
       } else if (c == '(' || c == '[' || c == '{') {
-        deepest = Math.max(deepest, ++nesting);
-      } else if ((c == ')' || c == ']' || c == '}') && nesting > 0) {
-        nesting--;
+        deepest = Math.max(deepest, ++brackets + unaryRun);
+      } else if (c == ')' || c == ']' || c == '}') {
+        if (brackets > 0) {
+          brackets--;
+        }
+      } else if (c == '!') {
+        deepest = Math.max(deepest, brackets + ++unaryRun);
       }
     }
     return deepest;
+  }
+
+  /** Whether {@code query[start, end)} is the keyword {@code NOT}, case-insensitive. */
+  private static boolean isNot(String query, int start, int end) {
+    return end - start == 3
+        && (query.charAt(start) | 0x20) == 'n'
+        && (query.charAt(start + 1) | 0x20) == 'o'
+        && (query.charAt(start + 2) | 0x20) == 't';
   }
 
   /** Maximum nesting depth allowed; {@code 0} or less means unlimited. */
