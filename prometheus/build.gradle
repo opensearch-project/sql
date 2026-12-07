@@ -25,7 +25,7 @@ dependencies {
     implementation group: 'tools.jackson.core', name: 'jackson-core', version: "${versions.jackson3}"
     implementation group: 'tools.jackson.core', name: 'jackson-databind', version: "${versions.jackson3_databind}"
     implementation group: 'tools.jackson.dataformat', name: 'jackson-dataformat-cbor', version: "${versions.jackson3}"
-    implementation group: 'org.json', name: 'json', version: '20231013'
+    implementation group: 'org.json', name: 'json', version: '20260814'
 
     testImplementation('org.junit.jupiter:junit-jupiter:5.9.3')
     testImplementation group: 'org.hamcrest', name: 'hamcrest-library', version: "${hamcrest_version}"
