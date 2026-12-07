@@ -47,7 +47,7 @@ dependencies {
 
     implementation "org.antlr:antlr4-runtime:4.13.2"
     implementation group: 'com.google.guava', name: 'guava', version: "${guava_version}"
-    implementation group: 'org.json', name: 'json', version:'20231013'
+    implementation group: 'org.json', name: 'json', version:'20260814'
     implementation project(':common')
     implementation project(':core')
     api project(':protocol')

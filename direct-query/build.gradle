@@ -25,7 +25,7 @@ dependencies {
 
     // Common dependencies
     implementation group: 'org.opensearch', name: 'opensearch', version: "${opensearch_version}"
-    implementation group: 'org.json', name: 'json', version: '20231013'
+    implementation group: 'org.json', name: 'json', version: '20260814'
     implementation group: 'commons-io', name: 'commons-io', version: "${commons_io_version}"
 
     // Test dependencies
