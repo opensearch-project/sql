@@ -715,7 +715,8 @@ public class CalciteToolsHelper {
               .withRelBuilderFactory(proto(Contexts.empty()))
               .as(FilterMergeRule.Config.class)
               .toRule(),
-          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE);
+          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE,
+          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_UNDER_AGGREGATE_RULE);
 
   private static final HepProgram HEP_PROGRAM =
       new HepProgramBuilder().addRuleCollection(hepRuleList).build();
@@ -726,9 +727,7 @@ public class CalciteToolsHelper {
   private static final HepProgram ANALYTICS_HEP_PROGRAM =
       new HepProgramBuilder()
           .addRuleCollection(
-              hepRuleList.stream()
-                  .filter(rule -> rule != PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE)
-                  .toList())
+              hepRuleList.stream().filter(rule -> !(rule instanceof PPLSimplifyDedupRule)).toList())
           .build();
 
   public static RelNode optimize(RelNode plan, CalcitePlanContext context) {

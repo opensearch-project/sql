@@ -151,6 +151,20 @@ public class CalcitePPLAbstractTest {
     }
   }
 
+  /** Like {@link #runWithProductionRunner}, but returns the first column of the first row. */
+  public Object runScalarWithProductionRunner(String ppl) {
+    CalcitePlanContext context = createBuilderContext();
+    Query query = (Query) plan(pplParser, ppl);
+    planTransformer.analyze(query.getPlan(), context);
+    RelNode root = CalciteToolsHelper.optimize(context.relBuilder.build(), context);
+    try (PreparedStatement statement = CalciteToolsHelper.OpenSearchRelRunners.run(context, root);
+        java.sql.ResultSet resultSet = statement.executeQuery()) {
+      return resultSet.next() ? resultSet.getObject(1) : null;
+    } catch (SQLException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
   private RelNode mergeAdjacentFilters(RelNode relNode) {
     HepProgram program =
         new HepProgramBuilder().addRuleInstance(FilterMergeRule.Config.DEFAULT.toRule()).build();
