@@ -162,6 +162,43 @@ public class CalcitePPLDedupIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void testDedupThenCount() throws IOException {
+    verifyDataRows(
+        executeQuery(
+            String.format(
+                "source=%s | dedup 1 name | stats count()", TEST_INDEX_DUPLICATION_NULLABLE)),
+        rows(5));
+    verifyDataRows(
+        executeQuery(
+            String.format(
+                "source=%s | dedup 1 name, category | eval y = 1 | stats count()",
+                TEST_INDEX_DUPLICATION_NULLABLE)),
+        rows(6));
+    // 1000 distinct values fill a whole composite page.
+    verifyDataRows(
+        executeQuery(
+            String.format("source=%s | dedup account_number | stats count()", TEST_INDEX_ACCOUNT)),
+        rows(1000));
+  }
+
+  @Test
+  public void testWhereThenDedupThenCountMatchesGroupedCount() throws IOException {
+    JSONObject dedup =
+        executeQuery(
+            String.format(
+                "source=%s | where age > 25 | dedup gender, state | stats count()",
+                TEST_INDEX_ACCOUNT));
+    JSONObject grouped =
+        executeQuery(
+            String.format(
+                "source=%s | where age > 25 | stats bucket_nullable=false count() by gender, state"
+                    + " | stats count()",
+                TEST_INDEX_ACCOUNT));
+    assertEquals(
+        grouped.getJSONArray("datarows").toString(), dedup.getJSONArray("datarows").toString());
+  }
+
+  @Test
   public void testDedup2() throws IOException {
     JSONObject actual =
         executeQuery(

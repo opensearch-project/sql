@@ -18,6 +18,8 @@ import org.apache.calcite.plan.RelRule;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
+import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rex.RexCall;
@@ -50,6 +52,10 @@ import org.opensearch.sql.calcite.utils.PlanUtils;
  *
  * LogicalDedup(dedupeFields=[a, b], allowedDuplication=2, keepempty=true)
  * </pre>
+ *
+ * <p>{@link #DEDUP_SIMPLIFY_UNDER_AGGREGATE_RULE} matches the same pattern directly under a
+ * LogicalAggregate. RelBuilder drops the outer project when the aggregate uses no input column
+ * (e.g. {@code dedup a | stats count()}), so the default rule does not see it.
  */
 @Value.Enclosing
 public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
@@ -60,31 +66,43 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
 
   @Override
   public void onMatch(RelOptRuleCall call) {
-    final LogicalProject finalProject = call.rel(0);
+    final RelNode parent = call.rel(0);
     final LogicalFilter numOfDedupFilter = call.rel(1);
     final LogicalProject projectWithWindow = call.rel(2);
     final LogicalFilter bucketNonNullFilter = call.rel(3);
-    apply(call, finalProject, numOfDedupFilter, projectWithWindow, bucketNonNullFilter);
+    RelNode dedup = buildDedup(call, numOfDedupFilter, projectWithWindow, bucketNonNullFilter);
+    if (dedup == null) {
+      return;
+    }
+    // The dedup drops the trailing row-number column and keeps every other column at its index,
+    // so the parent's input references stay valid.
+    if (parent instanceof LogicalProject finalProject) {
+      RelBuilder relBuilder = call.builder();
+      relBuilder.push(dedup);
+      relBuilder.project(finalProject.getProjects(), finalProject.getRowType().getFieldNames());
+      call.transformTo(relBuilder.build());
+    } else if (parent instanceof LogicalAggregate aggregate) {
+      call.transformTo(aggregate.copy(aggregate.getTraitSet(), List.of(dedup)));
+    }
   }
 
   /**
-   * Applies the simplification rule to transform a composite pattern into a LogicalDedup.
+   * Builds a LogicalDedup equivalent to the row-number filter pattern, or returns null if the
+   * pattern cannot be simplified.
    *
    * @param call the rule call context
-   * @param finalProject the outer projection
    * @param numOfDedupFilter the filter containing the row number condition
    * @param projectWithWindow the projection containing the ROW_NUMBER window function
    * @param bucketNonNullFilter the filter for non-null partition keys
    */
-  protected void apply(
+  private static @Nullable RelNode buildDedup(
       RelOptRuleCall call,
-      LogicalProject finalProject,
       LogicalFilter numOfDedupFilter,
       LogicalProject projectWithWindow,
       LogicalFilter bucketNonNullFilter) {
     List<RexWindow> windows = PlanUtils.getRexWindowFromProject(projectWithWindow);
     if (windows.size() != 1) {
-      return;
+      return null;
     }
 
     List<RexNode> dedupColumns = windows.get(0).partitionKeys;
@@ -94,27 +112,27 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
             rex ->
                 rex.getType().getSqlTypeName() == SqlTypeName.MAP
                     || rex.getType().getSqlTypeName() == SqlTypeName.ARRAY)) {
-      return;
+      return null;
     }
 
     // must be row_number <= number.
     // Since we cannot push down dedup with keepEmpty=true, we don't simplify that pattern
     RexNode condition = numOfDedupFilter.getCondition();
     if (!(condition instanceof RexCall)) {
-      return;
+      return null;
     }
     List<RexNode> operands = ((RexCall) condition).getOperands();
     if (operands.isEmpty()) {
-      return;
+      return null;
     }
     RexNode lastOperand = operands.get(operands.size() - 1);
     if (!(lastOperand instanceof RexLiteral)) {
-      return;
+      return null;
     }
     RexLiteral literal = (RexLiteral) lastOperand;
     Integer dedupNumber = literal.getValueAs(Integer.class);
     if (dedupNumber == null) {
-      return;
+      return null;
     }
 
     RelCollation inputCollation = extractCollationFromWindow(windows.get(0));
@@ -146,7 +164,7 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
     // predicate may have matched on an unrelated AND that happens to contain an IS_NOT_NULL on
     // some other ref.
     if (bucketNonNullConjuncts.isEmpty()) {
-      return;
+      return null;
     }
 
     RelBuilder relBuilder = call.builder();
@@ -162,13 +180,8 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
         targetProjections.stream().map(Pair::getKey).collect(Collectors.toList()),
         targetProjections.stream().map(Pair::getValue).collect(Collectors.toList()));
 
-    LogicalDedup dedup =
-        LogicalDedup.create(
-            relBuilder.build(), dedupColumns, dedupNumber, false, false, inputCollation);
-    relBuilder.push(dedup);
-    relBuilder.project(finalProject.getProjects(), finalProject.getRowType().getFieldNames());
-
-    call.transformTo(relBuilder.build());
+    return LogicalDedup.create(
+        relBuilder.build(), dedupColumns, dedupNumber, false, false, inputCollation);
   }
 
   private static boolean isNotNullOnPartitionKey(RexNode rex, Set<Integer> partitionKeyIndices) {
@@ -208,21 +221,36 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
                 b0 ->
                     b0.operand(LogicalProject.class)
                         .predicate(Predicate.not(PlanUtils::containsRowNumberDedup))
-                        .oneInput(
-                            b1 ->
-                                b1.operand(LogicalFilter.class)
-                                    .predicate(Config::validDedupNumberChecker)
-                                    .oneInput(
-                                        b2 ->
-                                            b2.operand(LogicalProject.class)
-                                                .predicate(PlanUtils::containsRowNumberDedup)
-                                                .oneInput(
-                                                    b3 ->
-                                                        b3.operand(LogicalFilter.class)
-                                                            .predicate(
-                                                                PlanUtils
-                                                                    ::mayBeFilterFromBucketNonNull)
-                                                            .anyInputs()))));
+                        .oneInput(Config::dedupPattern));
+
+    /** Same pattern directly under an aggregate that does not read the row-number column. */
+    Config UNDER_AGGREGATE =
+        ImmutablePPLSimplifyDedupRule.Config.builder()
+            .build()
+            .withOperandSupplier(
+                b0 ->
+                    b0.operand(LogicalAggregate.class)
+                        .predicate(Config::ignoresRowNumberColumn)
+                        .oneInput(Config::dedupPattern));
+
+    private static RelRule.Done dedupPattern(RelRule.OperandBuilder b1) {
+      return b1.operand(LogicalFilter.class)
+          .predicate(Config::validDedupNumberChecker)
+          .oneInput(
+              b2 ->
+                  b2.operand(LogicalProject.class)
+                      .predicate(PlanUtils::containsRowNumberDedup)
+                      .oneInput(
+                          b3 ->
+                              b3.operand(LogicalFilter.class)
+                                  .predicate(PlanUtils::mayBeFilterFromBucketNonNull)
+                                  .anyInputs()));
+    }
+
+    private static boolean ignoresRowNumberColumn(LogicalAggregate aggregate) {
+      int rowNumberIndex = aggregate.getInput().getRowType().getFieldCount() - 1;
+      return !RelOptUtil.getAllFields(aggregate).contains(rowNumberIndex);
+    }
 
     @Override
     default PPLSimplifyDedupRule toRule() {
@@ -256,4 +284,7 @@ public class PPLSimplifyDedupRule extends RelRule<PPLSimplifyDedupRule.Config> {
 
   public static final PPLSimplifyDedupRule DEDUP_SIMPLIFY_RULE =
       PPLSimplifyDedupRule.Config.DEFAULT.toRule();
+
+  public static final PPLSimplifyDedupRule DEDUP_SIMPLIFY_UNDER_AGGREGATE_RULE =
+      PPLSimplifyDedupRule.Config.UNDER_AGGREGATE.toRule();
 }

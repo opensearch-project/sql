@@ -2239,6 +2239,32 @@ public class CalciteExplainIT extends ExplainIT {
         result.contains("EnumerableWindow"));
   }
 
+  /**
+   * An aggregate that reads no column (e.g. {@code stats count()}) after {@code dedup} must still
+   * push the dedup into the scan instead of falling back to a {@code ROW_NUMBER} window over a full
+   * scan.
+   */
+  @Test
+  public void testDedupThenCountPushDown() throws IOException {
+    enabledOnlyWhenPushdownIsEnabled();
+    for (String ppl :
+        java.util.List.of(
+            "source=opensearch-sql_test_index_account | dedup gender | stats count()",
+            "source=opensearch-sql_test_index_account | dedup gender | fields gender | stats"
+                + " count()",
+            "source=opensearch-sql_test_index_account | dedup gender | eval y = 1 | stats count()",
+            "source=opensearch-sql_test_index_account | where age > 25 | dedup gender, state |"
+                + " stats count()")) {
+      String result = explainQueryToString(ppl);
+      assertTrue(
+          "Expected dedup pushed down as AGGREGATION:\n" + ppl + "\n" + result,
+          result.contains("AGGREGATION->"));
+      assertFalse(
+          "Unexpected EnumerableWindow:\n" + ppl + "\n" + result,
+          result.contains("EnumerableWindow"));
+    }
+  }
+
   public void testComplexDedup() throws IOException {
     enabledOnlyWhenPushdownIsEnabled();
     String expected = loadExpectedPlan("explain_dedup_complex1.yaml");

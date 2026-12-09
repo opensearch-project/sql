@@ -483,6 +483,85 @@ public class CalcitePPLDedupTest extends CalcitePPLAbstractTest {
         optimizedExplain.contains("ROW_NUMBER"));
   }
 
+  /**
+   * RelBuilder.aggregate drops the project above the dedup when the aggregate reads no input
+   * column, leaving the aggregate directly on the row-number filter. The dedup must still be
+   * simplified so it can be pushed down.
+   */
+  @Test
+  public void testDedupThenCountProducesLogicalDedup() {
+    RelNode raw = getRelNodeRaw("source=EMP | dedup 1 DEPTNO | stats count()");
+    String expected =
+        "LogicalAggregate(group=[{}], count()=[COUNT()])\n"
+            + "  LogicalDedup(dedup_fields=[[$7]], allowed_dedup=[1], keepEmpty=[false],"
+            + " consecutive=[false])\n"
+            + "    LogicalTableScan(table=[[scott, EMP]])\n";
+    verifyLogical(CalciteToolsHelper.optimize(raw, null), expected);
+  }
+
+  @Test
+  public void testDedupThenUnusedProjectionThenCountProducesLogicalDedup() {
+    for (String ppl :
+        java.util.List.of(
+            "source=EMP | dedup 1 DEPTNO | fields DEPTNO | stats count()",
+            "source=EMP | dedup 1 DEPTNO | eval y = 1 | stats count()",
+            "source=EMP | dedup 2 DEPTNO, JOB | stats count()")) {
+      String optimized = CalciteToolsHelper.optimize(getRelNodeRaw(ppl), null).explain();
+      Assert.assertTrue(ppl + "\n" + optimized, optimized.contains("LogicalDedup"));
+      Assert.assertFalse(ppl + "\n" + optimized, optimized.contains("ROW_NUMBER"));
+    }
+  }
+
+  /** User filters before the dedup are kept below it when the dedup is under an aggregate. */
+  @Test
+  public void testWhereThenDedupThenCountProducesLogicalDedup() {
+    RelNode raw =
+        getRelNodeRaw(
+            "source=EMP | where SAL > 1000 | where like(ENAME, 'A%') or JOB = 'CLERK'"
+                + " | dedup 1 ENAME, JOB, MGR, DEPTNO | stats count()");
+    String expected =
+        "LogicalAggregate(group=[{}], count()=[COUNT()])\n"
+            + "  LogicalDedup(dedup_fields=[[$1, $2, $3, $7]], allowed_dedup=[1],"
+            + " keepEmpty=[false], consecutive=[false])\n"
+            + "    LogicalFilter(condition=[AND(>($5, 1000), OR(ILIKE($1, 'A%':VARCHAR, '\\'),"
+            + " =($2, 'CLERK':VARCHAR)))])\n"
+            + "      LogicalTableScan(table=[[scott, EMP]])\n";
+    verifyLogical(CalciteToolsHelper.optimize(raw, null), expected);
+  }
+
+  @Test
+  public void testDedupThenCountResultUnchanged() {
+    Assert.assertEquals(
+        3L, countThroughProductionPlanner("source=EMP | dedup 1 DEPTNO | stats count()"));
+    Assert.assertEquals(
+        9L, countThroughProductionPlanner("source=EMP | dedup 1 DEPTNO, JOB | stats count()"));
+    Assert.assertEquals(
+        2L,
+        countThroughProductionPlanner(
+            "source=EMP | where SAL > 2900 | dedup 1 DEPTNO | eval y = 1 | stats count()"));
+  }
+
+  /** keepempty=true is not simplified, so the aggregate variant must leave it alone too. */
+  @Test
+  public void testDedupKeepEmptyThenCountKeepsRowNumber() {
+    RelNode raw = getRelNodeRaw("source=EMP | dedup 1 DEPTNO keepempty=true | stats count()");
+    String optimized = CalciteToolsHelper.optimize(raw, null).explain();
+    Assert.assertFalse(optimized, optimized.contains("LogicalDedup"));
+    Assert.assertTrue(optimized, optimized.contains("ROW_NUMBER"));
+  }
+
+  @Test
+  public void testOptimizeForAnalyticsKeepsRowNumberFormUnderAggregate() {
+    RelNode raw = getRelNodeRaw("source=EMP | dedup 1 DEPTNO | stats count()");
+    String analytics = CalciteToolsHelper.optimizeForAnalytics(raw, null).explain();
+    Assert.assertFalse(analytics, analytics.contains("LogicalDedup"));
+    Assert.assertTrue(analytics, analytics.contains("ROW_NUMBER"));
+  }
+
+  private long countThroughProductionPlanner(String ppl) {
+    return ((Number) runScalarWithProductionRunner(ppl)).longValue();
+  }
+
   private static RelNode runHepPlanner(RelNode root, HepProgram program) {
     HepPlanner planner = new HepPlanner(program);
     planner.setRoot(root);
