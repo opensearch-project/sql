@@ -32,6 +32,7 @@ import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
+import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.antlr.SyntaxCheckException;
 import org.opensearch.sql.common.error.ErrorReport;
 import org.opensearch.sql.common.utils.QueryContext;
@@ -195,6 +196,17 @@ public class RestSqlAction extends BaseRestHandler {
               sqlQueryRequest,
               (restChannel, exception) -> {
                 try {
+                  // The legacy (Druid) parse below runs recursive-descent and would exit the node
+                  // on a deeply nested query; reject it first, honouring the same setting the V2
+                  // parsers use. Thrown IllegalArgumentException is handled as a client error
+                  // below.
+                  Integer maxNesting =
+                      LocalClusterState.state()
+                          .getSettingValue(
+                              org.opensearch.sql.common.setting.Settings.Key.MAX_EXPRESSION_DEPTH);
+                  AstBuildGuard.checkNesting(
+                      sqlRequest.getSql(),
+                      maxNesting == null ? AstBuildGuard.MAX_PARSE_NESTING : maxNesting);
                   if (sqlQueryRequest.isExplainRequest()) {
                     LOG.info(
                         "Request is falling back to old SQL engine due to: "
