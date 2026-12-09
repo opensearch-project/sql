@@ -32,6 +32,7 @@ import static org.opensearch.sql.opensearch.storage.serde.ScriptParameterHelper.
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import java.lang.reflect.Modifier;
 import java.time.chrono.ChronoZonedDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -50,8 +51,11 @@ import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
 import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.linq4j.function.Function1;
 import org.apache.calcite.linq4j.tree.BlockBuilder;
+import org.apache.calcite.linq4j.tree.ClassDeclaration;
+import org.apache.calcite.linq4j.tree.ClassDeclarationFinder;
 import org.apache.calcite.linq4j.tree.Expressions;
 import org.apache.calcite.linq4j.tree.LabelTarget;
+import org.apache.calcite.linq4j.tree.MemberDeclaration;
 import org.apache.calcite.linq4j.tree.MethodDeclaration;
 import org.apache.calcite.linq4j.tree.ParameterExpression;
 import org.apache.calcite.plan.RelOptCluster;
@@ -346,7 +350,19 @@ public class CalciteScriptEngine implements ScriptEngine {
             BuiltInMethod.FUNCTION1_APPLY.method.getName(),
             ImmutableList.of(root0_),
             blockBuilder.toBlock());
-    String code = Expressions.toString(methodDecl);
+    // Hoist constant `new X()` expressions (e.g. SqlFunctions.LikeFunction, which owns a Pattern
+    // cache) into static final fields, like Calcite's Enumerable code generation does. Otherwise
+    // they are re-created, with an empty cache, for every document.
+    ClassDeclaration classDecl =
+        Expressions.classDecl(
+            Modifier.PUBLIC, "Script", null, ImmutableList.of(), ImmutableList.of(methodDecl));
+    classDecl = (ClassDeclaration) classDecl.accept(ClassDeclarationFinder.create());
+    // RexExecutable expects a class body, so emit the members without the class wrapper.
+    StringBuilder body = new StringBuilder();
+    for (MemberDeclaration member : classDecl.memberDeclarations) {
+      body.append(Expressions.toString(member)).append('\n');
+    }
+    String code = body.toString();
     if ((Boolean) CalciteSystemProperty.DEBUG.value()) {
       Util.debugCode(System.out, code);
     }
