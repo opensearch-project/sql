@@ -38,8 +38,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
@@ -55,6 +58,10 @@ import org.apache.calcite.jdbc.CalciteJdbc41Factory;
 import org.apache.calcite.jdbc.CalcitePrepare;
 import org.apache.calcite.jdbc.CalciteSchema;
 import org.apache.calcite.jdbc.Driver;
+import org.apache.calcite.linq4j.AbstractEnumerable;
+import org.apache.calcite.linq4j.DelegatingEnumerator;
+import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.linq4j.Enumerator;
 import org.apache.calcite.plan.Context;
 import org.apache.calcite.plan.Contexts;
 import org.apache.calcite.plan.Convention;
@@ -72,6 +79,7 @@ import org.apache.calcite.plan.hep.HepProgramBuilder;
 import org.apache.calcite.prepare.CalciteCatalogReader;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
 import org.apache.calcite.prepare.Prepare.CatalogReader;
+import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelRoot;
@@ -93,6 +101,7 @@ import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.runtime.Bindable;
 import org.apache.calcite.runtime.Hook;
+import org.apache.calcite.runtime.Typed;
 import org.apache.calcite.schema.SchemaPlus;
 import org.apache.calcite.server.CalciteServerStatement;
 import org.apache.calcite.sql.SqlKind;
@@ -108,6 +117,8 @@ import org.apache.calcite.tools.RelBuilderFactory;
 import org.apache.calcite.tools.RelRunner;
 import org.apache.calcite.util.Holder;
 import org.apache.calcite.util.Util;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.sql.calcite.CalcitePlanContext;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
@@ -117,6 +128,9 @@ import org.opensearch.sql.calcite.plan.metadata.EmptyValuesRules;
 import org.opensearch.sql.calcite.plan.metadata.OpenSearchRelMetadataProvider;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRules;
 import org.opensearch.sql.calcite.plan.rule.PPLSimplifyDedupRule;
+import org.opensearch.sql.calcite.plan.running.ResidualPlan;
+import org.opensearch.sql.calcite.plan.running.ResidualPlanner;
+import org.opensearch.sql.calcite.plan.running.RunningRowsSource;
 import org.opensearch.sql.calcite.profile.PlanProfileBuilder;
 import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
@@ -131,6 +145,9 @@ import org.opensearch.sql.monitor.profile.QueryProfiling;
  * 3. RelBuilder 4. RelRunner 5. CalcitePreparingStmt. TODO delete it in future if possible.
  */
 public class CalciteToolsHelper {
+
+  private static final Logger LOG = LogManager.getLogger(CalciteToolsHelper.class);
+
   /** Create a RelBuilder with testing */
   public static RelBuilder create(FrameworkConfig config) {
     return RelBuilder.create(config);
@@ -440,36 +457,116 @@ public class CalciteToolsHelper {
       if (root.rel instanceof Scannable scannable) {
         Hook.PLAN_BEFORE_IMPLEMENTATION.run(root);
         RelDataType resultType = root.rel.getRowType();
-        boolean isDml = root.kind.belongsTo(SqlKind.DML);
-        final Bindable bindable = dataContext -> scannable.scanAsRoot();
+        return prepared(
+            root,
+            cursorFactory -> dataContext -> scannable.scanAsRoot(),
+            resultType.getFieldList().size() == 1 ? Object.class : Object[].class,
+            () -> {
+              throw new UnsupportedOperationException();
+            });
+      }
+      Optional<RunningRowsSource> leaf = ResidualPlanner.runningLeaf(root.rel);
+      if (leaf.isEmpty()) {
+        return super.implement(root);
+      }
+      // Compiled before the primary plan, so that the primary plan fires the implementation hooks
+      // last and explain reports its plan and code, not the residual's.
+      ResidualPlan residual = null;
+      try {
+        RelRoot base = root;
+        residual =
+            ResidualPlanner.plan(
+                root.rel,
+                leaf.get(),
+                root.validatedRowType,
+                rel -> super.implement(base.withRel(rel)).getBindable(Meta.CursorFactory.ARRAY));
+      } catch (RuntimeException | AssertionError | LinkageError | StackOverflowError e) {
+        // The query still runs; it only has no current result while running.
+        LOG.debug("Failed to compile the steps above a running leaf", e);
+      }
+      PreparedResult primary = super.implement(root);
+      if (residual == null) {
+        return primary;
+      }
+      leaf.get().reportRunningRowsThrough(residual);
+      return withResidual(root, primary, residual);
+    }
 
-        return new PreparedResultImpl(
-            resultType,
-            requireNonNull(parameterRowType, "parameterRowType"),
-            requireNonNull(fieldOrigins, "fieldOrigins"),
-            root.collation.getFieldCollations().isEmpty()
-                ? ImmutableList.of()
-                : ImmutableList.of(root.collation),
-            root.rel,
-            mapTableModOp(isDml, root.kind),
-            isDml) {
-          @Override
-          public String getCode() {
-            throw new UnsupportedOperationException();
-          }
+    /** The primary result, binding the residual plan to the query's data context on execution. */
+    private PreparedResult withResidual(
+        RelRoot root, PreparedResult primary, ResidualPlan residual) {
+      return prepared(
+          root,
+          cursorFactory -> withResidual(primary.getBindable(cursorFactory), residual),
+          ((Typed) primary).getElementType(),
+          primary::getCode);
+    }
 
+    /**
+     * Binds the residual plan with the query, and closes it when the query's rows close, or when
+     * the query fails to start.
+     */
+    private static Bindable<Object> withResidual(Bindable<Object> bindable, ResidualPlan residual) {
+      return dataContext -> {
+        residual.bind(dataContext);
+        Enumerable<Object> rows;
+        try {
+          rows = bindable.bind(dataContext);
+        } catch (RuntimeException | Error e) {
+          residual.close();
+          throw e;
+        }
+        return new AbstractEnumerable<>() {
           @Override
-          public Bindable getBindable(Meta.CursorFactory cursorFactory) {
-            return bindable;
-          }
-
-          @Override
-          public Type getElementType() {
-            return resultType.getFieldList().size() == 1 ? Object.class : Object[].class;
+          public Enumerator<Object> enumerator() {
+            try {
+              return new ClosingEnumerator<>(rows.enumerator(), residual::close);
+            } catch (RuntimeException | Error e) {
+              residual.close();
+              throw e;
+            }
           }
         };
-      }
-      return super.implement(root);
+      };
+    }
+
+    /**
+     * A prepared result that runs the bindable for a cursor factory, as {@link #implement} does.
+     */
+    private PreparedResult prepared(
+        RelRoot root,
+        Function<Meta.CursorFactory, Bindable> bindable,
+        Type elementType,
+        Supplier<String> code) {
+      return new PreparedResultImpl(
+          root.rel.getRowType(),
+          requireNonNull(parameterRowType, "parameterRowType"),
+          requireNonNull(fieldOrigins, "fieldOrigins"),
+          collations(root),
+          root.rel,
+          mapTableModOp(root.kind.belongsTo(SqlKind.DML), root.kind),
+          root.kind.belongsTo(SqlKind.DML)) {
+        @Override
+        public String getCode() {
+          return code.get();
+        }
+
+        @Override
+        public Bindable getBindable(Meta.CursorFactory cursorFactory) {
+          return bindable.apply(cursorFactory);
+        }
+
+        @Override
+        public Type getElementType() {
+          return elementType;
+        }
+      };
+    }
+
+    private static List<RelCollation> collations(RelRoot root) {
+      return root.collation.getFieldCollations().isEmpty()
+          ? ImmutableList.of()
+          : ImmutableList.of(root.collation);
     }
 
     @Override
@@ -509,6 +606,25 @@ public class CalciteToolsHelper {
       // near the leaves created by trim migrate past joins and seem to
       // prevent join-reordering.
       return THREAD_TRIM.get() || RelOptUtil.countJoins(rootRel) < 2;
+    }
+  }
+
+  /** Delegates to an enumerator and runs an action when it closes. */
+  private static final class ClosingEnumerator<T> extends DelegatingEnumerator<T> {
+    private final Runnable onClose;
+
+    private ClosingEnumerator(Enumerator<T> delegate, Runnable onClose) {
+      super(delegate);
+      this.onClose = onClose;
+    }
+
+    @Override
+    public void close() {
+      try {
+        delegate.close();
+      } finally {
+        onClose.run();
+      }
     }
   }
 

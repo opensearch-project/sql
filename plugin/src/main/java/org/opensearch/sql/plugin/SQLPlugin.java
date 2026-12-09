@@ -8,6 +8,7 @@ package org.opensearch.sql.plugin;
 import static org.opensearch.sql.datasource.model.DataSourceMetadata.defaultOpenSearchDataSourceMetadata;
 import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_BACKGROUND_THREAD_POOL_NAME;
 import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_COMPLEX_WORKER_THREAD_POOL_NAME;
+import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_RUNNING_RESULT_THREAD_POOL_NAME;
 import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_WORKER_THREAD_POOL_NAME;
 import static org.opensearch.sql.spark.data.constants.SparkConstants.SPARK_REQUEST_BUFFER_INDEX_NAME;
 
@@ -578,7 +579,15 @@ public class SQLPlugin extends Plugin
             settings.getAsInt(
                 "thread_pool.search.size", 2 * OpenSearchExecutors.allocatedProcessors(settings)),
             1000,
-            "thread_pool." + SQL_BACKGROUND_THREAD_POOL_NAME));
+            "thread_pool." + SQL_BACKGROUND_THREAD_POOL_NAME),
+        // Running results of async queries: best effort, so a small pool and queue; a rejected
+        // task only skips that merge's running result.
+        new FixedExecutorBuilder(
+            settings,
+            SQL_RUNNING_RESULT_THREAD_POOL_NAME,
+            Math.max(1, OpenSearchExecutors.allocatedProcessors(settings) / 2),
+            100,
+            "thread_pool." + SQL_RUNNING_RESULT_THREAD_POOL_NAME));
   }
 
   @Override

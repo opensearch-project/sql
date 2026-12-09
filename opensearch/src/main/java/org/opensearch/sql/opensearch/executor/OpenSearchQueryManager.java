@@ -38,6 +38,12 @@ public class OpenSearchQueryManager implements QueryManager {
   public static final String SQL_COMPLEX_WORKER_THREAD_POOL_NAME = "sql-complex-worker";
   public static final String SQL_BACKGROUND_THREAD_POOL_NAME = "sql_background_io";
 
+  /**
+   * Runs the Calcite steps above a pushed-down aggregation on each merge of a running async query,
+   * apart from the pools that run queries, so it neither waits behind them nor takes their queue.
+   */
+  public static final String SQL_RUNNING_RESULT_THREAD_POOL_NAME = "sql-running-result";
+
   private static final ThreadLocal<CancellableTask> cancellableTask = new ThreadLocal<>();
 
   public static void setCancellableTask(CancellableTask task) {
