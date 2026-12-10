@@ -26,6 +26,8 @@ import org.opensearch.sql.util.ClusterPlugins;
  */
 public class ShardFailureWarningSecurityIT extends SecurityTestBase {
 
+  private static final int PARTIAL_CONTENT = 206;
+
   private static final String RECENT_INDEX = "shard_sec_recent";
   private static final String UNREADABLE_INDEX = "shard_sec_unreadable";
   private static final String PATTERN = "shard_sec_*";
@@ -85,7 +87,8 @@ public class ShardFailureWarningSecurityIT extends SecurityTestBase {
   @Test
   public void shardFailureWarningSurvivesSecurityHandoff() throws IOException {
     JSONObject result =
-        executeQueryAsUser(String.format("source=%s | stats count() as n", PATTERN), USER);
+        executeQueryAsUser(
+            String.format("source=%s | stats count() as n", PATTERN), USER, PARTIAL_CONTENT);
 
     verifyDataRows(result, rows(2));
     assertShardFailureWarning(result);

@@ -76,9 +76,18 @@ public abstract class PPLIntegTestCase extends SQLIntegTestCase {
     return jsonify(executeQueryToString(query));
   }
 
+  /** As {@link #executeQuery(String)}, expecting {@code status}, e.g. 206 for a partial result. */
+  protected JSONObject executeQuery(String query, int status) throws IOException {
+    return jsonify(executeQueryToString(query, status));
+  }
+
   protected String executeQueryToString(String query) throws IOException {
+    return executeQueryToString(query, 200);
+  }
+
+  protected String executeQueryToString(String query, int status) throws IOException {
     Response response = client().performRequest(buildRequest(query, QUERY_API_ENDPOINT));
-    Assert.assertEquals(200, response.getStatusLine().getStatusCode());
+    Assert.assertEquals(status, response.getStatusLine().getStatusCode());
     return getResponseBody(response, true);
   }
 

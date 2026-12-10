@@ -67,6 +67,14 @@ with the shard counts OpenSearch reported, plus any shard failure reasons:
 |---|---|
 | `PARTIAL_RESULT` | The search covered only the shards that responded: a shard failed, a shard had no available copy, or the search timed out. OpenSearch returns such a search with HTTP 200 because `search.default_allow_partial_results` defaults to `true`; set that to `false` to have these searches fail instead. |
 
+### Status code
+
+A response with a `PARTIAL_RESULT` warning is returned with HTTP `206 Partial Content` instead of
+`200`, in every format. CSV, raw and visualization responses, which carry no `warnings` array,
+still report a partial result this way. The body is unchanged, including the `"status": 200`
+field of the JDBC and visualization formats. A client that accepts only `200` should also accept
+`206`.
+
 ### Example
 
 A count whose search reached only three of its four shards:
