@@ -6,6 +6,7 @@
 package org.opensearch.sql.plugin.rest;
 
 import static org.opensearch.core.rest.RestStatus.OK;
+import static org.opensearch.core.rest.RestStatus.PARTIAL_CONTENT;
 
 import com.google.common.collect.ImmutableList;
 import java.util.Arrays;
@@ -94,7 +95,10 @@ public class RestPPLQueryAction extends BaseRestHandler {
           new ActionListener<>() {
             @Override
             public void onResponse(TransportPPLQueryResponse response) {
-              sendResponse(channel, OK, response.getContentType(), response.getResult());
+              // 206 when the rows are incomplete, e.g. a shard did not respond. The body and
+              // its own "status" field are unchanged; its warnings say what is missing.
+              RestStatus status = response.isPartial() ? PARTIAL_CONTENT : OK;
+              sendResponse(channel, status, response.getContentType(), response.getResult());
             }
 
             @Override

@@ -41,6 +41,7 @@ import org.opensearch.sql.datasources.service.DataSourceServiceImpl;
 import org.opensearch.sql.executor.AnalyzeResponse;
 import org.opensearch.sql.executor.ExecutionEngine;
 import org.opensearch.sql.executor.QueryType;
+import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.job.OpenSearchQueryJobService;
 import org.opensearch.sql.job.OpenSearchSecurityAdapter;
 import org.opensearch.sql.job.QueryJob;
@@ -578,7 +579,10 @@ public class TransportPPLQueryAction
                     response.getCursor(),
                     PPL_SPEC,
                     response.getWarnings()));
-        listener.onResponse(new TransportPPLQueryResponse(responseContent));
+        boolean partial =
+            response.getWarnings().stream()
+                .anyMatch(warning -> Warning.TYPE_PARTIAL_RESULT.equals(warning.getType()));
+        listener.onResponse(new TransportPPLQueryResponse(responseContent, partial));
       }
 
       @Override

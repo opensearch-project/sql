@@ -261,6 +261,12 @@ public abstract class SecurityTestBase extends PPLIntegTestCase {
    * @return the JSON response from the query
    */
   protected JSONObject executeQueryAsUser(String query, String username) throws IOException {
+    return executeQueryAsUser(query, username, 200);
+  }
+
+  /** As {@link #executeQueryAsUser(String, String)}, expecting {@code status}, e.g. 206. */
+  protected JSONObject executeQueryAsUser(String query, String username, int status)
+      throws IOException {
     Request request = new Request("POST", "/_plugins/_ppl");
     request.setJsonEntity(
         String.format(
@@ -278,7 +284,7 @@ public abstract class SecurityTestBase extends PPLIntegTestCase {
     request.setOptions(restOptionsBuilder);
 
     Response response = client().performRequest(request);
-    assertEquals(200, response.getStatusLine().getStatusCode());
+    assertEquals(status, response.getStatusLine().getStatusCode());
     return new JSONObject(org.opensearch.sql.legacy.TestUtils.getResponseBody(response, true));
   }
 
