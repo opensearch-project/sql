@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import okhttp3.OkHttpClient;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.sql.common.interceptors.AwsSigningInterceptor;
 import org.opensearch.sql.common.interceptors.BasicAuthenticationInterceptor;
 import org.opensearch.sql.common.interceptors.URIValidatorInterceptor;
@@ -40,6 +41,8 @@ public class PrometheusClientUtils {
   // Prometheus URI constants
   public static final String PROMETHEUS_URI = "prometheus.uri";
   public static final String RULER_URI = "prometheus.ruler.uri";
+  public static final String PROMETHEUS_TIMEOUT = "prometheus.timeout";
+  public static final long DEFAULT_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(1);
 
   // AlertManager constants
   public static final String ALERTMANAGER_URI = "alertmanager.uri";
@@ -51,8 +54,10 @@ public class PrometheusClientUtils {
   public static final String ALERTMANAGER_SECRET_KEY = "alertmanager.auth.secret_key";
 
   public static OkHttpClient getHttpClient(Map<String, String> config, Settings settings) {
+    long timeoutMillis = resolveTimeoutMillis(config, settings);
     OkHttpClient.Builder okHttpClient = new OkHttpClient.Builder();
-    okHttpClient.callTimeout(1, TimeUnit.MINUTES);
+    okHttpClient.callTimeout(timeoutMillis, TimeUnit.MILLISECONDS);
+    okHttpClient.readTimeout(timeoutMillis, TimeUnit.MILLISECONDS);
     okHttpClient.connectTimeout(30, TimeUnit.SECONDS);
     okHttpClient.followRedirects(false);
     okHttpClient.addInterceptor(
@@ -81,6 +86,34 @@ public class PrometheusClientUtils {
       }
     }
     return okHttpClient.build();
+  }
+
+  /**
+   * Resolves the HTTP timeout in milliseconds from datasource config, falling back to the cluster
+   * setting and then the 1-minute default.
+   *
+   * @param config The datasource properties map
+   * @param settings The cluster/plugin settings
+   * @return Positive timeout duration in milliseconds
+   */
+  static long resolveTimeoutMillis(Map<String, String> config, Settings settings) {
+    String configuredTimeout = config != null ? config.get(PROMETHEUS_TIMEOUT) : null;
+    if (configuredTimeout != null) {
+      TimeValue parsed = TimeValue.parseTimeValue(configuredTimeout, PROMETHEUS_TIMEOUT);
+      if (parsed.millis() <= 0) {
+        throw new IllegalArgumentException(
+            String.format("%s must be positive, got: %s", PROMETHEUS_TIMEOUT, configuredTimeout));
+      }
+      return parsed.millis();
+    }
+    if (settings != null) {
+      TimeValue clusterTimeout =
+          settings.getSettingValue(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT);
+      if (clusterTimeout != null) {
+        return clusterTimeout.millis();
+      }
+    }
+    return DEFAULT_TIMEOUT_MILLIS;
   }
 
   /**

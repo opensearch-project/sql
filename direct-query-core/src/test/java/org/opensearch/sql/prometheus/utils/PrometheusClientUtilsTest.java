@@ -10,17 +10,21 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import okhttp3.OkHttpClient;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.datasource.client.exceptions.DataSourceClientException;
 import org.opensearch.sql.datasource.model.DataSourceMetadata;
@@ -325,5 +329,62 @@ public class PrometheusClientUtilsTest {
     } catch (IllegalArgumentException e) {
       assertTrue(e.getMessage().contains("AUTH Type : unsupported is not supported"));
     }
+  }
+
+  @Test
+  public void testGetHttpClientDefaultTimeouts() {
+    OkHttpClient client = PrometheusClientUtils.getHttpClient(new HashMap<>(), settings);
+
+    assertEquals(TimeUnit.MINUTES.toMillis(1), client.callTimeoutMillis());
+    assertEquals(TimeUnit.MINUTES.toMillis(1), client.readTimeoutMillis());
+    assertEquals(TimeUnit.SECONDS.toMillis(30), client.connectTimeoutMillis());
+  }
+
+  @Test
+  public void testGetHttpClientUsesClusterSettingTimeout() {
+    when(settings.getSettingValue(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT))
+        .thenReturn(TimeValue.timeValueSeconds(90));
+
+    OkHttpClient client = PrometheusClientUtils.getHttpClient(new HashMap<>(), settings);
+
+    assertEquals(90_000, client.callTimeoutMillis());
+    assertEquals(90_000, client.readTimeoutMillis());
+  }
+
+  @Test
+  public void testGetHttpClientDatasourceTimeoutOverridesClusterSetting() {
+    lenient()
+        .when(settings.getSettingValue(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT))
+        .thenReturn(TimeValue.timeValueSeconds(90));
+    Map<String, String> properties = new HashMap<>();
+    properties.put(PrometheusClientUtils.PROMETHEUS_TIMEOUT, "2m");
+
+    OkHttpClient client = PrometheusClientUtils.getHttpClient(properties, settings);
+
+    assertEquals(120_000, client.callTimeoutMillis());
+    assertEquals(120_000, client.readTimeoutMillis());
+  }
+
+  @Test
+  public void testResolveTimeoutMillisWithNullConfigAndNullSettings() {
+    assertEquals(
+        PrometheusClientUtils.DEFAULT_TIMEOUT_MILLIS,
+        PrometheusClientUtils.resolveTimeoutMillis(null, null));
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void testGetHttpClientWithNonPositiveDatasourceTimeout() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(PrometheusClientUtils.PROMETHEUS_TIMEOUT, "0s");
+
+    PrometheusClientUtils.getHttpClient(properties, settings);
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void testGetHttpClientWithInvalidDatasourceTimeout() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(PrometheusClientUtils.PROMETHEUS_TIMEOUT, "not-a-duration");
+
+    PrometheusClientUtils.getHttpClient(properties, settings);
   }
 }
