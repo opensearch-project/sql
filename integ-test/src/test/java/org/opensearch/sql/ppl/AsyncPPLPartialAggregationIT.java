@@ -29,9 +29,17 @@ public class AsyncPPLPartialAggregationIT extends PPLIntegTestCase {
   private static final int SHARDS = 40;
   private static final int DOCS = 100_000;
   private static final int ATTEMPTS = 5;
+  // Each run of these queries takes well under a second, so more runs to catch a merge.
+  private static final int FAST_ATTEMPTS = 4 * ATTEMPTS;
   private static final long TIMEOUT_MILLIS = 60_000;
   // The script filter is pushed down too; it makes each shard slow enough to poll mid-run.
   private static final String SLOW = "source=" + INDEX + " | where length(cast(n as string)) > 0";
+  // Slower still per document, so that merges are spaced out enough for a poll to see one.
+  private static final String SLOWER =
+      "source="
+          + INDEX
+          + " | where length(lower(concat(cast(n as string), k, cast(n as string), k,"
+          + " cast(n as string), k, cast(n as string), k))) > 0";
   private static final String QUERY =
       SLOW + " | stats max(n) as m, sum(n) as s, avg(n) as a, dc(k) as dc";
 
@@ -128,6 +136,86 @@ public class AsyncPPLPartialAggregationIT extends PPLIntegTestCase {
     assertMatchesSync(sync, run(query, running));
     // Without bounds it stays a paged composite: no running counts, only final rows. A poll can
     // see the final page while its rows are being added, so a running response is a prefix.
+    for (JSONObject response : running) {
+      JSONArray rows = rows(response);
+      for (int i = 0; i < rows.length(); i++) {
+        Assert.assertTrue(
+            "running row " + i + " must be final: " + rows.get(i),
+            rows(sync).getJSONArray(i).similar(rows.getJSONArray(i)));
+      }
+    }
+  }
+
+  @Test
+  public void stepsAboveTheAggregationRunOnEachMerge() throws Exception {
+    // The eval and fields run in Calcite above the pushed-down stats (#5800).
+    String query =
+        SLOWER + " | stats sum(n) as s, count() as c | eval twice = s * 2 | fields twice, c";
+    JSONObject sync = sync(query);
+    long finalTwice = rows(sync).getJSONArray(0).getLong(0);
+    for (int attempt = 0; attempt < FAST_ATTEMPTS; attempt++) {
+      List<JSONObject> running = new ArrayList<>();
+      assertMatchesSync(sync, run(query, running));
+      List<JSONObject> withRows = running.stream().filter(r -> rows(r).length() > 0).toList();
+      for (JSONObject response : withRows) {
+        Assert.assertEquals(sync.getJSONArray("schema").toString(), schema(response));
+        JSONArray row = rows(response).getJSONArray(0);
+        // The eval ran on the merge: twice is exactly two times that merge's sum.
+        Assert.assertEquals(0, row.getLong(0) % 2);
+        Assert.assertTrue(row.getLong(0) <= finalTwice);
+      }
+      if (withRows.stream().anyMatch(r -> rows(r).getJSONArray(0).getLong(0) < finalTwice)) {
+        return;
+      }
+    }
+    Assert.fail("no running response of " + FAST_ATTEMPTS + " runs had a partial result");
+  }
+
+  @Test
+  public void stepsAboveATopNAggregationRunOnEachMerge() throws Exception {
+    String query =
+        SLOWER
+            + " | stats bucket_nullable=false count() as c by k | sort - c | head 5"
+            + " | eval half = c / 2 | fields k, half";
+    JSONObject sync = sync(query);
+    for (int attempt = 0; attempt < FAST_ATTEMPTS; attempt++) {
+      List<JSONObject> running = new ArrayList<>();
+      assertMatchesSync(sync, run(query, running));
+      List<JSONObject> withRows = running.stream().filter(r -> rows(r).length() > 0).toList();
+      for (JSONObject response : withRows) {
+        Assert.assertEquals(sync.getJSONArray("schema").toString(), schema(response));
+        Assert.assertTrue(rows(response).length() <= 5);
+      }
+      if (!withRows.isEmpty()) {
+        return;
+      }
+    }
+    Assert.fail("no running response of " + FAST_ATTEMPTS + " runs had rows");
+  }
+
+  @Test
+  public void explainOfStepsAboveTheAggregationShowsTheIndexScan() throws Exception {
+    // The residual plan is compiled too; explain must still report the primary plan.
+    String query = "explain " + SLOW + " | stats sum(n) as s | eval twice = s * 2";
+    JSONObject explain =
+        new JSONObject(
+            postPpl(
+                client(),
+                new JSONObject().put("query", query).put("wait_for_completion_timeout", "30s")));
+    String physical = explain.getJSONObject("calcite").getString("physical");
+    Assert.assertTrue(physical, physical.contains("CalciteEnumerableIndexScan"));
+    Assert.assertFalse(physical, physical.contains("StateStoreScan"));
+  }
+
+  @Test
+  public void stepsThatAreNotRowStepsShowNoRunningResult() throws Exception {
+    // The stats alone could report running rows; the eventstats above it is a window over all
+    // rows, which the residual plan does not cover.
+    String query = SLOWER + " | stats sum(n) as s, count() as c | eventstats max(s) as m";
+    JSONObject sync = sync(query);
+    List<JSONObject> running = new ArrayList<>();
+    assertMatchesSync(sync, run(query, running));
+    // No running result: a poll can only see the final rows while they are being added.
     for (JSONObject response : running) {
       JSONArray rows = rows(response);
       for (int i = 0; i < rows.length(); i++) {

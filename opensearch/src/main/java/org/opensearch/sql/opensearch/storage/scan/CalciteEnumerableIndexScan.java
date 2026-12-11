@@ -5,8 +5,13 @@
 
 package org.opensearch.sql.opensearch.storage.scan;
 
+import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_RUNNING_RESULT_THREAD_POOL_NAME;
+
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.enumerable.EnumerableRelImplementor;
 import org.apache.calcite.adapter.enumerable.PhysType;
@@ -27,10 +32,15 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRules;
+import org.opensearch.sql.calcite.plan.running.ResidualPlan;
+import org.opensearch.sql.calcite.plan.running.RunningRowsSource;
 import org.opensearch.sql.calcite.utils.TimewrapPivot;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.executor.ThreadResourceAccounting;
+import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.executor.progress.PartialAggregation;
 import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
@@ -40,11 +50,19 @@ import org.opensearch.sql.opensearch.storage.scan.context.AggSpec;
 import org.opensearch.sql.opensearch.storage.scan.context.PushDownContext;
 import org.opensearch.sql.opensearch.storage.scan.context.SinglePageDateHistogram;
 import org.opensearch.sql.opensearch.util.OpenSearchRelOptUtil;
+import org.opensearch.tasks.CancellableTask;
+import org.opensearch.threadpool.ThreadPool;
 
 /** The physical relational operator representing a scan of an OpenSearchIndex type. */
 public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
-    implements Scannable, EnumerableRel {
+    implements Scannable, EnumerableRel, RunningRowsSource {
   private static final Logger LOG = LogManager.getLogger(CalciteEnumerableIndexScan.class);
+
+  /** The Calcite steps above this scan, compiled to compute a current result; null if none. */
+  private @Nullable ResidualPlan residualPlan;
+
+  /** Cached {@link #runsAsOneSearch()}: the push-down context of a scan does not change. */
+  private @Nullable Boolean oneSearch;
 
   /**
    * Creates an CalciteOpenSearchIndexScan.
@@ -137,27 +155,112 @@ public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
       return scan(null);
     }
     SourceProgress progress = tracker.get().addSource();
-    Integer batchedReduceSize =
+    // These rows are the result, so a merge of some shards' aggregations is a running result.
+    return scan(progress, mergeEarly(progress, tracker.get(), null));
+  }
+
+  @Override
+  public boolean canReportRunningRows() {
+    // The steps above run on a SQL thread, which needs the node's thread pool.
+    return QueryProgressTracker.current().isPresent()
+        && osIndex.getClient().getNodeClient().isPresent()
+        && batchedReduceSize().isPresent()
+        && runsAsOneSearch();
+  }
+
+  @Override
+  public RelDataType runningRowType() {
+    return OpenSearchRelOptUtil.replaceDot(getCluster().getTypeFactory(), getRowType());
+  }
+
+  @Override
+  public void reportRunningRowsThrough(ResidualPlan plan) {
+    this.residualPlan = plan;
+  }
+
+  /**
+   * Registers a running result for this scan's aggregation if its shard results can be merged
+   * early, and returns the push-down context to search with.
+   *
+   * @param residual the Calcite steps above this scan, or null if this scan is the root
+   */
+  private PushDownContext mergeEarly(
+      SourceProgress progress, QueryProgressTracker tracker, ResidualPlan residual) {
+    Optional<Integer> batchedReduceSize = batchedReduceSize();
+    if (batchedReduceSize.isEmpty()) {
+      return pushDownContext;
+    }
+    PartialAggregation aggregation =
+        new PartialAggregation(
+            batchedReduceSize.get(),
+            osIndex.getMaxBuckets(),
+            getRowType(),
+            residual,
+            residual == null ? null : residualEvaluator(),
+            maxResultRows());
+    progress.reduceInto(aggregation);
+    tracker.partialRows().interim(aggregation::snapshot);
+    return singlePageHistogram();
+  }
+
+  /** At most as many running rows as the final result can have: buckets and the size limit. */
+  private int maxResultRows() {
+    Integer sizeLimit =
+        osIndex.getSettings() == null
+            ? null
+            : osIndex.getSettings().getSettingValue(Settings.Key.QUERY_SIZE_LIMIT);
+    return sizeLimit == null
+        ? osIndex.getMaxBuckets()
+        : Math.min(osIndex.getMaxBuckets(), sizeLimit);
+  }
+
+  /**
+   * The batch size for early merges, if this scan's aggregation can be merged early without
+   * changing its result. Timewrap reshapes the rows at the end.
+   */
+  private Optional<Integer> batchedReduceSize() {
+    Integer size =
         osIndex.getSettings() == null
             ? null
             : osIndex.getSettings().getSettingValue(Settings.Key.QUERY_ASYNC_BATCHED_REDUCE_SIZE);
-    // These rows are the result, so a merge of some shards' aggregations is a running result.
-    // Timewrap reshapes the rows at the end. Batched merges must not change the final result.
-    boolean mergeEarly =
-        batchedReduceSize != null
-            && batchedReduceSize >= 2
+    boolean eligible =
+        size != null
+            && size >= 2
             && pushDownContext.isAggregatePushed()
             && pushDownContext.getAggSpec() != null
             && pushDownContext.getAggSpec().isMergesInAnyOrder()
             && !TimewrapPivot.isTimewrap();
-    PushDownContext context = mergeEarly ? singlePageHistogram() : pushDownContext;
-    if (mergeEarly) {
-      PartialAggregation aggregation =
-          new PartialAggregation(batchedReduceSize, osIndex.getMaxBuckets(), getRowType());
-      progress.reduceInto(aggregation);
-      tracker.get().partialRows().interim(aggregation::snapshot);
-    }
-    return scan(progress, context);
+    return eligible ? Optional.of(size) : Optional.empty();
+  }
+
+  /**
+   * Runs a task on the running-result pool, in the thread context of the query that creates this
+   * evaluator, captured now since a task is submitted later from a search thread. The work is
+   * accounted to the query's task, as the background scanner's is.
+   */
+  private Consumer<Runnable> residualEvaluator() {
+    ThreadPool threadPool = osIndex.getClient().getNodeClient().orElseThrow().threadPool();
+    ThreadContext threadContext = threadPool.getThreadContext();
+    Supplier<ThreadContext.StoredContext> queryContext = threadContext.newRestorableContext(false);
+    CancellableTask task = OpenSearchQueryManager.getCancellableTask();
+    ExecutorService executor = threadPool.executor(SQL_RUNNING_RESULT_THREAD_POOL_NAME);
+    return evaluation ->
+        executor.execute(
+            () -> {
+              try (ThreadContext.StoredContext ignored = queryContext.get()) {
+                if (task != null) {
+                  OpenSearchQueryManager.setCancellableTask(task);
+                }
+                try (ThreadResourceAccounting.Scope accounting =
+                    ThreadResourceAccounting.enter(task)) {
+                  evaluation.run();
+                } finally {
+                  if (task != null) {
+                    OpenSearchQueryManager.clearCancellableTask();
+                  }
+                }
+              }
+            });
   }
 
   /**
@@ -166,18 +269,37 @@ public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
    * but its shard results are merged as they arrive, so every bucket grows while it runs.
    */
   private PushDownContext singlePageHistogram() {
-    AggSpec spec = pushDownContext.getAggSpec();
-    if (!spec.isCompositeAggregation()
-        || !SinglePageDateHistogram.fits(
-            pushDownContext.createRequestBuilder().getSourceBuilder())) {
+    if (!pushDownContext.getAggSpec().isCompositeAggregation() || !runsAsOneSearch()) {
       return pushDownContext;
     }
     PushDownContext context = pushDownContext.clone();
-    context.setAggSpec(spec.withDateHistogram());
+    context.setAggSpec(pushDownContext.getAggSpec().withDateHistogram());
     return context;
   }
 
+  /**
+   * Whether the aggregation is answered by one search, so its shard results can be merged early:
+   * any aggregation but a paged composite, which is sent as one search only when it is a
+   * single-page date histogram.
+   */
+  private boolean runsAsOneSearch() {
+    if (oneSearch == null) {
+      AggSpec spec = pushDownContext.getAggSpec();
+      oneSearch =
+          spec == null
+              || !spec.isCompositeAggregation()
+              || SinglePageDateHistogram.fits(
+                  pushDownContext.createRequestBuilder().getSourceBuilder());
+    }
+    return oneSearch;
+  }
+
   public Enumerable<@Nullable Object> scan(@Nullable SourceProgress progress) {
+    Optional<QueryProgressTracker> tracker = QueryProgressTracker.current();
+    if (progress != null && residualPlan != null && tracker.isPresent()) {
+      // The steps above this scan were compiled again to compute the current result from a merge.
+      return scan(progress, mergeEarly(progress, tracker.get(), residualPlan));
+    }
     return scan(progress, pushDownContext);
   }
 
