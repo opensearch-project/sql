@@ -7,6 +7,7 @@ package org.opensearch.sql.plugin.transport;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import org.junit.Test;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.executor.ExecutionEngine.Schema;
+import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.executor.pagination.Cursor;
 import org.opensearch.sql.job.QueryJobId;
 import org.opensearch.sql.job.QueryProgress;
@@ -54,5 +56,37 @@ public class TransportPPLQueryActionRunningBodyTest {
     assertEquals("RUNNING", json.getString("status"));
     assertEquals(0, json.getJSONArray("datarows").length());
     assertFalse(json.has("warnings"));
+  }
+
+  @Test
+  public void runningResponseWithPartialRowsIsMarkedPartial() throws Exception {
+    assertTrue(respond(List.of(new Warning(Warning.TYPE_PARTIAL_RESULT, "m", "d"))).isPartial());
+  }
+
+  @Test
+  public void runningResponseWithCompleteRowsIsNotMarkedPartial() throws Exception {
+    assertFalse(respond(List.of()).isPartial());
+  }
+
+  private static TransportPPLQueryResponse respond(List<Warning> warnings) throws Exception {
+    QueryResult.Rows rows =
+        new QueryResult.Rows(new Schema(List.of()), List.of(), Cursor.None, warnings, 0);
+    QueryResult.Running running =
+        new QueryResult.Running(
+            new QueryJobId("node", "ctx"), new QueryProgress(0.5D), Optional.of(rows));
+    AtomicReference<TransportPPLQueryResponse> response = new AtomicReference<>();
+    Method respondRunning =
+        TransportPPLQueryAction.class.getDeclaredMethod(
+            "respondRunning", QueryResult.Running.class, ActionListener.class);
+    respondRunning.setAccessible(true);
+    respondRunning.invoke(
+        null,
+        running,
+        ActionListener.<TransportPPLQueryResponse>wrap(
+            response::set,
+            e -> {
+              throw new AssertionError(e);
+            }));
+    return response.get();
   }
 }

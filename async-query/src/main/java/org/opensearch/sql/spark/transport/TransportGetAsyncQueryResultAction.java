@@ -12,6 +12,7 @@ import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.executor.pagination.Cursor;
 import org.opensearch.sql.job.QueryJobId;
 import org.opensearch.sql.protocol.response.format.ExplainResponseJsonFormatter;
@@ -104,7 +105,10 @@ public class TransportGetAsyncQueryResultAction
                   asyncQueryExecutionResponse.getError(),
                   asyncQueryExecutionResponse.getErrorDetails());
       String responseContent = formatter.format(result);
-      listener.onResponse(new GetAsyncQueryResultActionResponse(responseContent));
+      boolean partial =
+          asyncQueryExecutionResponse.isQueryJob()
+              && Warning.hasPartialResult(asyncQueryExecutionResponse.getWarnings());
+      listener.onResponse(new GetAsyncQueryResultActionResponse(responseContent, partial));
     } catch (org.opensearch.sql.job.exceptions.QueryJobNotFoundException e) {
       // Translate to a transport-serializable OpenSearchException so cross-node forwarding
       // preserves the 404 status (otherwise the forwarded exception arrives on the entry node

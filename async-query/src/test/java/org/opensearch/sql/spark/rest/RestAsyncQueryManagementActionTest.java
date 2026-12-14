@@ -22,8 +22,10 @@ import org.opensearch.rest.RestResponse;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.opensearch.setting.OpenSearchSettings;
 import org.opensearch.sql.spark.transport.TransportCancelAsyncQueryRequestAction;
+import org.opensearch.sql.spark.transport.TransportGetAsyncQueryResultAction;
 import org.opensearch.sql.spark.transport.model.CancelAsyncQueryActionRequest;
 import org.opensearch.sql.spark.transport.model.CancelAsyncQueryActionResponse;
+import org.opensearch.sql.spark.transport.model.GetAsyncQueryResultActionResponse;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
 
@@ -168,6 +170,46 @@ public class RestAsyncQueryManagementActionTest {
         deleteAndRespond("00abc1234efghij5", "Deleted async query with id: 00abc1234efghij5");
 
     Assertions.assertEquals(RestStatus.NO_CONTENT, response.status());
+  }
+
+  @Test
+  @SneakyThrows
+  public void pplGet_partialResultRespondsPartialContent() {
+    RestResponse response = getAndRespond(new GetAsyncQueryResultActionResponse("{}", true));
+    Assertions.assertEquals(RestStatus.PARTIAL_CONTENT, response.status());
+    Assertions.assertEquals("{}", response.content().utf8ToString());
+  }
+
+  @Test
+  @SneakyThrows
+  public void pplGet_completeResultRespondsOk() {
+    RestResponse response = getAndRespond(new GetAsyncQueryResultActionResponse("{}"));
+    Assertions.assertEquals(RestStatus.OK, response.status());
+  }
+
+  @SuppressWarnings("unchecked")
+  private RestResponse getAndRespond(GetAsyncQueryResultActionResponse transportResponse)
+      throws Exception {
+    setDataSourcesEnabled(false);
+    Mockito.when(request.method()).thenReturn(RestRequest.Method.GET);
+    Mockito.when(request.param("queryId"))
+        .thenReturn(org.opensearch.sql.job.QueryJobId.create("node-a").encode());
+    unit.handleRequest(request, channel, nodeClient);
+    ArgumentCaptor<Runnable> scheduled = ArgumentCaptor.forClass(Runnable.class);
+    Mockito.verify(threadPool)
+        .schedule(scheduled.capture(), ArgumentMatchers.any(), ArgumentMatchers.any());
+    scheduled.getValue().run();
+    ArgumentCaptor<ActionListener<GetAsyncQueryResultActionResponse>> listener =
+        ArgumentCaptor.forClass(ActionListener.class);
+    Mockito.verify(nodeClient)
+        .execute(
+            ArgumentMatchers.eq(TransportGetAsyncQueryResultAction.ACTION_TYPE),
+            ArgumentMatchers.any(),
+            listener.capture());
+    listener.getValue().onResponse(transportResponse);
+    ArgumentCaptor<RestResponse> response = ArgumentCaptor.forClass(RestResponse.class);
+    Mockito.verify(channel).sendResponse(response.capture());
+    return response.getValue();
   }
 
   @SuppressWarnings("unchecked")
