@@ -5,6 +5,7 @@
 
 package org.opensearch.sql.executor;
 
+import java.util.Collection;
 import lombok.Data;
 
 /**
@@ -30,4 +31,10 @@ public class Warning {
 
   /** Optional longer explanation with the specifics and remedy; may be null. */
   private final String detail;
+
+  /** Whether {@code warnings} say the result is partial, which the REST layer answers with 206. */
+  public static boolean hasPartialResult(Collection<Warning> warnings) {
+    return warnings != null
+        && warnings.stream().anyMatch(warning -> TYPE_PARTIAL_RESULT.equals(warning.getType()));
+  }
 }

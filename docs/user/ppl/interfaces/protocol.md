@@ -71,7 +71,10 @@ with the shard counts OpenSearch reported, plus any shard failure reasons:
 
 A response with a `PARTIAL_RESULT` warning is returned with HTTP `206 Partial Content` instead of
 `200`, in every format. CSV, raw and visualization responses, which carry no `warnings` array,
-still report a partial result this way. The body is unchanged, including the `"status": 200`
+still report a partial result this way. The same holds for asynchronous queries: a submit that
+finishes within `wait_for_completion_timeout`, a `RUNNING` response whose rows so far carry the
+warning, and `GET /_plugins/_async_query/<id>` of the result, so a partial result gets the same
+status whichever of these returns it. The body is unchanged, including the `"status": 200`
 field of the JDBC and visualization formats. A client that accepts only `200` should also accept
 `206`.
 

@@ -176,9 +176,12 @@ public class RestAsyncQueryManagementAction extends BaseRestHandler {
                       @Override
                       public void onResponse(
                           GetAsyncQueryResultActionResponse getAsyncQueryResultActionResponse) {
+                        // 206 when the result is partial, as the synchronous PPL endpoint does.
                         restChannel.sendResponse(
                             new BytesRestResponse(
-                                RestStatus.OK,
+                                getAsyncQueryResultActionResponse.isPartial()
+                                    ? RestStatus.PARTIAL_CONTENT
+                                    : RestStatus.OK,
                                 "application/json; charset=UTF-8",
                                 getAsyncQueryResultActionResponse.getResult()));
                       }

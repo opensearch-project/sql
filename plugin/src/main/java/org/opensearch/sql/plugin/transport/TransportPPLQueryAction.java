@@ -467,13 +467,21 @@ public class TransportPPLQueryAction
       org.opensearch.sql.job.QueryResult.Running running,
       ActionListener<TransportPPLQueryResponse> listener) {
     String body;
+    boolean partial;
     try {
       body = formatRunning(running, true);
+      // The running rows carry the same warnings as the finished result, so the same status.
+      partial =
+          running
+              .current()
+              .map(current -> Warning.hasPartialResult(current.warnings()))
+              .orElse(false);
     } catch (RuntimeException e) {
       // The job keeps running, so still return its id.
       body = formatRunning(running, false);
+      partial = false;
     }
-    listener.onResponse(new TransportPPLQueryResponse(body));
+    listener.onResponse(new TransportPPLQueryResponse(body, partial));
   }
 
   /** Same formatter as GET, so the bodies match. */
@@ -579,10 +587,9 @@ public class TransportPPLQueryAction
                     response.getCursor(),
                     PPL_SPEC,
                     response.getWarnings()));
-        boolean partial =
-            response.getWarnings().stream()
-                .anyMatch(warning -> Warning.TYPE_PARTIAL_RESULT.equals(warning.getType()));
-        listener.onResponse(new TransportPPLQueryResponse(responseContent, partial));
+        listener.onResponse(
+            new TransportPPLQueryResponse(
+                responseContent, Warning.hasPartialResult(response.getWarnings())));
       }
 
       @Override

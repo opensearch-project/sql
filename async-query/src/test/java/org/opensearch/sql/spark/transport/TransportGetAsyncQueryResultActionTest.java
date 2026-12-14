@@ -5,6 +5,8 @@
 
 package org.opensearch.sql.spark.transport;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -37,6 +39,7 @@ import org.opensearch.cluster.node.DiscoveryNodes;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.job.QueryJobId;
 import org.opensearch.sql.spark.asyncquery.AsyncQueryExecutorServiceImpl;
 import org.opensearch.sql.spark.asyncquery.exceptions.AsyncQueryNotFoundException;
@@ -172,6 +175,36 @@ public class TransportGetAsyncQueryResultActionTest {
     String body = createJobActionResponseArgumentCaptor.getValue().getResult();
     Assertions.assertTrue(body.contains("\"type\": \"int\""), body);
     Assertions.assertTrue(body.contains("\"fraction_done\": 1.0"), body);
+  }
+
+  @Test
+  public void queryJobWithPartialResultWarningIsMarkedPartial() {
+    assertTrue(partialFor(List.of(new Warning(Warning.TYPE_PARTIAL_RESULT, "m", "d"))));
+  }
+
+  @Test
+  public void queryJobWithoutPartialResultWarningIsNotMarkedPartial() {
+    assertFalse(partialFor(List.of()));
+    assertFalse(partialFor(List.of(new Warning("OTHER", "m", null))));
+  }
+
+  private boolean partialFor(List<Warning> warnings) {
+    org.mockito.Mockito.clearInvocations(actionListener);
+    when(jobExecutorService.getAsyncQueryResults(eq("jobId"), any()))
+        .thenReturn(
+            new AsyncQueryExecutionResponse(
+                "SUCCEEDED",
+                new ExecutionEngine.Schema(ImmutableList.of()),
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                org.opensearch.sql.job.QueryProgress.DONE,
+                warnings));
+    action.doExecute(task, new GetAsyncQueryResultActionRequest("jobId"), actionListener);
+    verify(actionListener).onResponse(createJobActionResponseArgumentCaptor.capture());
+    return createJobActionResponseArgumentCaptor.getValue().isPartial();
   }
 
   @Test
