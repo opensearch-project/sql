@@ -153,3 +153,8 @@ fetched rows / total rows = 4/4
 +--------------+----------------------------------+
 ```
   
+## Limitations
+
+The `dedup` command has the following limitations:
+
+* **Values longer than `ignore_above`**: When the deduplication is pushed down to OpenSearch, documents are grouped by the indexed keyword value of each field. A value longer than the field's `ignore_above` setting (256 characters for dynamically mapped strings) is not indexed, so the document is treated as having an empty value and is removed. This also applies to commands that follow `dedup`, such as `stats count()`. A `dedup` with `keepempty=true` is not pushed down and is not affected.

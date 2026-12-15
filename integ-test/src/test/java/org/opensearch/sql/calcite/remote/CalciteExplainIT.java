@@ -28,6 +28,7 @@ import static org.opensearch.sql.util.MatcherUtils.assertYamlEqualsIgnoreId;
 import static org.opensearch.sql.util.MatcherUtils.verifyErrorMessageContains;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Locale;
 import org.apache.commons.text.StringEscapeUtils;
 import org.json.JSONArray;
@@ -2248,7 +2249,7 @@ public class CalciteExplainIT extends ExplainIT {
   public void testDedupThenCountPushDown() throws IOException {
     enabledOnlyWhenPushdownIsEnabled();
     for (String ppl :
-        java.util.List.of(
+        List.of(
             "source=opensearch-sql_test_index_account | dedup gender | stats count()",
             "source=opensearch-sql_test_index_account | dedup gender | fields gender | stats"
                 + " count()",

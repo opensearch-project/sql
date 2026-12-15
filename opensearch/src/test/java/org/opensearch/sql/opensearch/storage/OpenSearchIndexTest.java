@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.sql.data.type.ExprCoreType.INTEGER;
@@ -197,6 +198,22 @@ class OpenSearchIndexTest {
             hasEntry("_sort", ExprCoreType.LONG),
             hasEntry("_score", ExprCoreType.FLOAT),
             hasEntry("_maxscore", ExprCoreType.FLOAT)));
+  }
+
+  @Test
+  void getMaxInnerResultWindowTakesSmallestAndCaches() {
+    OpenSearchIndex multi = new OpenSearchIndex(client, settings, "a,b");
+    when(client.getIndexMaxInnerResultWindows("a", "b")).thenReturn(Map.of("a", 500, "b", 200));
+    assertEquals(200, multi.getMaxInnerResultWindow());
+    assertEquals(200, multi.getMaxInnerResultWindow());
+    verify(client, times(1)).getIndexMaxInnerResultWindows("a", "b");
+  }
+
+  @Test
+  void getMaxInnerResultWindowCountsUnreadRemoteIndexAsDefault() {
+    OpenSearchIndex mixed = new OpenSearchIndex(client, settings, "a,remote:b");
+    when(client.getIndexMaxInnerResultWindows("a", "remote:b")).thenReturn(Map.of("a", 500));
+    assertEquals(100, mixed.getMaxInnerResultWindow());
   }
 
   @Test

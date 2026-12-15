@@ -35,6 +35,7 @@ import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
 import org.opensearch.action.search.*;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.common.action.ActionFuture;
+import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.core.tasks.TaskId;
@@ -223,7 +224,21 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     return new IndexGroups(local == null ? new String[0] : local, byCluster);
   }
 
+  /** Only local indices are read; a remote index is left out. */
+  @Override
+  public Map<String, Integer> getIndexMaxInnerResultWindows(String... indexExpression) {
+    String[] local = groupByCluster(indexExpression).local();
+    return local.length == 0
+        ? Map.of()
+        : localIndexSetting(IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING, local);
+  }
+
   private Map<String, Integer> localIndexMaxResultWindows(String... indexExpression) {
+    return localIndexSetting(IndexSettings.MAX_RESULT_WINDOW_SETTING, indexExpression);
+  }
+
+  private Map<String, Integer> localIndexSetting(
+      Setting<Integer> setting, String... indexExpression) {
     try {
       GetSettingsResponse settingsResponse =
           client.admin().indices().prepareGetSettings(indexExpression).setLocal(true).get();
@@ -233,9 +248,7 @@ public class OpenSearchNodeClient implements OpenSearchClient {
         Settings settings = indexToSetting.getValue();
         result.put(
             indexToSetting.getKey(),
-            settings.getAsInt(
-                IndexSettings.MAX_RESULT_WINDOW_SETTING.getKey(),
-                IndexSettings.MAX_RESULT_WINDOW_SETTING.getDefault(settings)));
+            settings.getAsInt(setting.getKey(), setting.getDefault(settings)));
       }
       return result.build();
     } catch (OpenSearchSecurityException e) {

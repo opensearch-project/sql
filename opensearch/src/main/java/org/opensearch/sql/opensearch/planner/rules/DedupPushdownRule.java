@@ -90,6 +90,13 @@ public class DedupPushdownRule extends InterruptibleRelRule<DedupPushdownRule.Co
       return;
     }
 
+    // Each bucket keeps its rows in a top_hits, whose size the shard caps at
+    // index.max_inner_result_window.
+    if (dedup.getAllowedDuplication() > scan.getOsIndex().getMaxInnerResultWindow()) {
+      LOG.debug("Cannot pushdown the dedup since its number exceeds max_inner_result_window");
+      return;
+    }
+
     RelBuilder relBuilder = call.builder();
     relBuilder.push(project);
 

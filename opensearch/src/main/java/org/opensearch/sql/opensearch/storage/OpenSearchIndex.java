@@ -6,8 +6,10 @@
 package org.opensearch.sql.opensearch.storage;
 
 import static org.opensearch.search.aggregations.MultiBucketConsumerService.DEFAULT_MAX_BUCKETS;
+import static org.opensearch.transport.RemoteClusterAware.REMOTE_CLUSTER_INDEX_SEPARATOR;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -22,6 +24,7 @@ import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.util.CompositeMap;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.index.IndexSettings;
 import org.opensearch.sql.calcite.plan.AbstractOpenSearchTable;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.type.ExprCoreType;
@@ -93,6 +96,13 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
 
   /** The cached max result window setting of index. */
   private Integer cachedMaxResultWindow = null;
+
+  private static final int DEFAULT_MAX_INNER_RESULT_WINDOW =
+      IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING.getDefault(
+          org.opensearch.common.settings.Settings.EMPTY);
+
+  /** The cached max inner result window setting of index. */
+  private Integer cachedMaxInnerResultWindow = null;
 
   /** Constructor. */
   public OpenSearchIndex(OpenSearchClient client, Settings settings, String indexName) {
@@ -198,6 +208,24 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
           new OpenSearchDescribeIndexRequest(client, indexName).getMaxResultWindow();
     }
     return cachedMaxResultWindow;
+  }
+
+  /**
+   * The smallest index.max_inner_result_window of the table's indices, which caps top_hits size. An
+   * index whose setting is not read (a remote index) counts as the default.
+   */
+  public int getMaxInnerResultWindow() {
+    if (cachedMaxInnerResultWindow == null) {
+      Map<String, Integer> windows =
+          client.getIndexMaxInnerResultWindows(indexName.getIndexNames());
+      int min =
+          windows.values().stream().min(Integer::compare).orElse(DEFAULT_MAX_INNER_RESULT_WINDOW);
+      boolean anyRemote =
+          Arrays.stream(indexName.getIndexNames())
+              .anyMatch(name -> name.indexOf(REMOTE_CLUSTER_INDEX_SEPARATOR) >= 0);
+      cachedMaxInnerResultWindow = anyRemote ? Math.min(min, DEFAULT_MAX_INNER_RESULT_WINDOW) : min;
+    }
+    return cachedMaxInnerResultWindow;
   }
 
   public Integer getQueryBucketSize() {

@@ -198,6 +198,20 @@ public class CalcitePPLDedupIT extends PPLIntegTestCase {
         grouped.getJSONArray("datarows").toString(), dedup.getJSONArray("datarows").toString());
   }
 
+  /**
+   * top_hits size is capped by index.max_inner_result_window (100), so a larger dedup is not pushed
+   * down.
+   */
+  @Test
+  public void testDedupOverMaxInnerResultWindow() throws IOException {
+    verifyDataRows(
+        executeQuery(
+            String.format("source=%s | dedup 101 gender | stats count()", TEST_INDEX_ACCOUNT)),
+        rows(202));
+    verifyNumOfRows(
+        executeQuery(String.format("source=%s | dedup 101 gender", TEST_INDEX_ACCOUNT)), 202);
+  }
+
   @Test
   public void testDedup2() throws IOException {
     JSONObject actual =

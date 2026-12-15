@@ -89,34 +89,37 @@ public class OpenSearchRestClient implements OpenSearchClient {
 
   @Override
   public Map<String, Integer> getIndexMaxResultWindows(String... indexExpression) {
+    return indexIntSetting("index.max_result_window", indexExpression);
+  }
+
+  @Override
+  public Map<String, Integer> getIndexMaxInnerResultWindows(String... indexExpression) {
+    return indexIntSetting("index.max_inner_result_window", indexExpression);
+  }
+
+  private Map<String, Integer> indexIntSetting(String key, String... indexExpression) {
     GetSettingsRequest request =
         new GetSettingsRequest().indices(indexExpression).includeDefaults(true);
     try {
       GetSettingsResponse response = client.indices().getSettings(request, RequestOptions.DEFAULT);
-      Map<String, Settings> settings = response.getIndexToSettings();
-      Map<String, Settings> defaultSettings = response.getIndexToDefaultSettings();
       Map<String, Integer> result = new HashMap<>();
-
-      defaultSettings.forEach(
-          (key, value) -> {
-            Integer maxResultWindow = value.getAsInt("index.max_result_window", null);
-            if (maxResultWindow != null) {
-              result.put(key, maxResultWindow);
-            }
-          });
-
-      settings.forEach(
-          (key, value) -> {
-            Integer maxResultWindow = value.getAsInt("index.max_result_window", null);
-            if (maxResultWindow != null) {
-              result.put(key, maxResultWindow);
-            }
-          });
-
+      // Explicit settings override the defaults.
+      for (Map<String, Settings> settings :
+          List.of(response.getIndexToDefaultSettings(), response.getIndexToSettings())) {
+        settings.forEach(
+            (index, value) -> {
+              Integer setting = value.getAsInt(key, null);
+              if (setting != null) {
+                result.put(index, setting);
+              }
+            });
+      }
       return result;
     } catch (IOException e) {
       throw new IllegalStateException(
-          "Failed to get max result window for "
+          "Failed to get "
+              + key
+              + " for "
               + String.join(",", indexExpression)
               + ": "
               + e.getMessage(),
