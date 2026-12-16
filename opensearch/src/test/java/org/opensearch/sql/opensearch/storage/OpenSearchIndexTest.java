@@ -30,9 +30,17 @@ import static org.opensearch.sql.planner.logical.LogicalPlanDSL.sort;
 
 import com.google.common.collect.ImmutableMap;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
+import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.plan.volcano.VolcanoPlanner;
+import org.apache.calcite.rel.RelFieldCollation.Direction;
+import org.apache.calcite.rel.RelFieldCollation.NullDirection;
+import org.apache.calcite.rex.RexBuilder;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +50,8 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.search.sort.SortBuilders;
+import org.opensearch.search.sort.SortOrder;
 import org.opensearch.sql.ast.tree.Sort;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.type.ExprCoreType;
@@ -56,7 +66,9 @@ import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
 import org.opensearch.sql.opensearch.mapping.IndexMapping;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
+import org.opensearch.sql.opensearch.storage.scan.CalciteLogicalIndexScan;
 import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexScan;
+import org.opensearch.sql.opensearch.storage.scan.context.SortExprDigest;
 import org.opensearch.sql.planner.logical.LogicalPlan;
 import org.opensearch.sql.planner.logical.LogicalPlanDSL;
 import org.opensearch.sql.planner.physical.PhysicalPlanDSL;
@@ -163,6 +175,43 @@ class OpenSearchIndexTest {
   }
 
   @Test
+  void sortOnAliasSpanningMultipleIndicesUsesMappedSortTypes() {
+    when(mapping.getFieldMappings())
+        .thenReturn(
+            Map.of(
+                "message",
+                    OpenSearchTextType.of(
+                        Map.of("raw", OpenSearchDataType.of(MappingType.Keyword))),
+                "time", OpenSearchDataType.of(MappingType.Date),
+                "latency", OpenSearchDataType.of(MappingType.Double)));
+    when(client.getIndexMappings("test"))
+        .thenReturn(Map.of("a", mapping, "b", Mockito.mock(IndexMapping.class)));
+    when(client.getIndexMaxResultWindows("test")).thenReturn(Map.of("a", 10000, "b", 10000));
+    var types = new JavaTypeFactoryImpl();
+    var cluster = RelOptCluster.create(new VolcanoPlanner(), new RexBuilder(types));
+    var table = Mockito.mock(RelOptTable.class);
+    when(table.getRowType()).thenReturn(types.builder().build());
+    var scan = new CalciteLogicalIndexScan(cluster, table, index);
+    var sorted =
+        scan.pushdownSortExpr(
+            List.of(
+                new SortExprDigest("message", Direction.ASCENDING, NullDirection.FIRST),
+                new SortExprDigest("time", Direction.DESCENDING, NullDirection.LAST),
+                new SortExprDigest("latency", Direction.ASCENDING, NullDirection.FIRST)));
+
+    assertEquals(
+        List.of(
+            SortBuilders.fieldSort("message.raw").unmappedType("keyword").missing("_first"),
+            SortBuilders.fieldSort("time")
+                .unmappedType("date")
+                .order(SortOrder.DESC)
+                .missing("_last"),
+            SortBuilders.fieldSort("latency").unmappedType("double").missing("_first")),
+        sorted.getPushDownContext().createRequestBuilder().getSourceBuilder().sorts());
+    verify(client).getIndexMappings("test");
+  }
+
+  @Test
   void checkCacheUsedForFieldMappings() {
     when(mapping.getFieldMappings())
         .thenReturn(Map.of("name", OpenSearchDataType.of(MappingType.Keyword)));
@@ -170,6 +219,7 @@ class OpenSearchIndexTest {
 
     OpenSearchIndex index = new OpenSearchIndex(client, settings, "test");
     assertThat(index.getFieldTypes(), allOf(aMapWithSize(1), hasEntry("name", STRING)));
+    assertFalse(index.spansMultipleIndices());
     assertThat(
         index.getFieldOpenSearchTypes(),
         allOf(aMapWithSize(1), hasEntry("name", OpenSearchDataType.of(STRING))));
