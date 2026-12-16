@@ -9,7 +9,7 @@
 
 <img width="393" alt="Screen Shot 2022-10-25 at 5 05 46 PM" src="https://user-images.githubusercontent.com/2969395/197908941-10b0ff01-13e4-4fc9-8c28-c466abe76446.png">
 
-Core engine define the interface of **QueryManager. Each execution engine should provide the** implementation of QueryManager which bind to execution enviroment.
+Core engine define the interface of **QueryManager. Each execution engine should provide the** implementation of QueryManager which bind to execution environment.
 **QueryManager** manage all the submitted plans and define the following interface
 
 * submit: submit queryexecution.
