@@ -6,10 +6,8 @@
 package org.opensearch.sql.opensearch.storage;
 
 import static org.opensearch.search.aggregations.MultiBucketConsumerService.DEFAULT_MAX_BUCKETS;
-import static org.opensearch.transport.RemoteClusterAware.REMOTE_CLUSTER_INDEX_SEPARATOR;
 
 import com.google.common.annotations.VisibleForTesting;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -211,19 +209,14 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
   }
 
   /**
-   * The smallest index.max_inner_result_window of the table's indices, which caps top_hits size. An
-   * index whose setting is not read (a remote index) counts as the default.
+   * The smallest index.max_inner_result_window of the table's indices, which caps top_hits size.
    */
   public int getMaxInnerResultWindow() {
     if (cachedMaxInnerResultWindow == null) {
-      Map<String, Integer> windows =
-          client.getIndexMaxInnerResultWindows(indexName.getIndexNames());
-      int min =
-          windows.values().stream().min(Integer::compare).orElse(DEFAULT_MAX_INNER_RESULT_WINDOW);
-      boolean anyRemote =
-          Arrays.stream(indexName.getIndexNames())
-              .anyMatch(name -> name.indexOf(REMOTE_CLUSTER_INDEX_SEPARATOR) >= 0);
-      cachedMaxInnerResultWindow = anyRemote ? Math.min(min, DEFAULT_MAX_INNER_RESULT_WINDOW) : min;
+      cachedMaxInnerResultWindow =
+          client.getIndexMaxInnerResultWindows(indexName.getIndexNames()).values().stream()
+              .min(Integer::compare)
+              .orElse(DEFAULT_MAX_INNER_RESULT_WINDOW);
     }
     return cachedMaxInnerResultWindow;
   }

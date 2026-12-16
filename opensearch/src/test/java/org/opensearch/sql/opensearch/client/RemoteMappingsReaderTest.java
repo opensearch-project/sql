@@ -118,6 +118,13 @@ class RemoteMappingsReaderTest {
   }
 
   @Test
+  void defaultsTheRemoteMaxInnerResultWindow() {
+    givenRemote("a", Map.of("logs-1", 50000));
+
+    assertEquals(100, read("alice", "a:logs-1").innerWindows().get("a:logs-1"));
+  }
+
+  @Test
   void secondReadBySameUserIsCached() {
     givenRemote("a", Map.of("logs-1", 10000));
 

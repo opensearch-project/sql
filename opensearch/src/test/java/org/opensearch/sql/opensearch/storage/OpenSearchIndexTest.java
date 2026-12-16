@@ -210,10 +210,10 @@ class OpenSearchIndexTest {
   }
 
   @Test
-  void getMaxInnerResultWindowCountsUnreadRemoteIndexAsDefault() {
-    OpenSearchIndex mixed = new OpenSearchIndex(client, settings, "a,remote:b");
-    when(client.getIndexMaxInnerResultWindows("a", "remote:b")).thenReturn(Map.of("a", 500));
-    assertEquals(100, mixed.getMaxInnerResultWindow());
+  void getMaxInnerResultWindowDefaultsWhenNothingIsRead() {
+    OpenSearchIndex remote = new OpenSearchIndex(client, settings, "dead:b");
+    when(client.getIndexMaxInnerResultWindows("dead:b")).thenReturn(Map.of());
+    assertEquals(100, remote.getMaxInnerResultWindow());
   }
 
   @Test

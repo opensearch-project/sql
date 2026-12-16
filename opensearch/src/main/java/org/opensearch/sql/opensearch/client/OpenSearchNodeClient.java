@@ -198,7 +198,7 @@ public class OpenSearchNodeClient implements OpenSearchClient {
       if (groups.local().length == 0) {
         throw IndexMappingErrors.allClustersSkipped(e.getMessage(), e.indexNames);
       }
-      return new RemoteMappingsReader.RemoteMetadata(Map.of(), Map.of());
+      return new RemoteMappingsReader.RemoteMetadata(Map.of(), Map.of(), Map.of());
     }
   }
 
@@ -224,13 +224,20 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     return new IndexGroups(local == null ? new String[0] : local, byCluster);
   }
 
-  /** Only local indices are read; a remote index is left out. */
   @Override
   public Map<String, Integer> getIndexMaxInnerResultWindows(String... indexExpression) {
-    String[] local = groupByCluster(indexExpression).local();
-    return local.length == 0
-        ? Map.of()
-        : localIndexSetting(IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING, local);
+    IndexGroups groups = groupByCluster(indexExpression);
+    if (groups.remote().isEmpty()) {
+      return localIndexSetting(IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING, indexExpression);
+    }
+    Map<String, Integer> windows = new HashMap<>();
+    if (groups.local().length > 0) {
+      windows.putAll(
+          localIndexSetting(IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING, groups.local()));
+    }
+    // Read with the mappings and cached together, so this is a cache hit after getIndexMappings.
+    windows.putAll(readRemote(groups).innerWindows());
+    return windows;
   }
 
   private Map<String, Integer> localIndexMaxResultWindows(String... indexExpression) {
