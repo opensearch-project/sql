@@ -23,6 +23,7 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.opensearch.client.ResponseException;
 import org.opensearch.sql.ppl.PPLIntegTestCase;
 import org.opensearch.sql.util.RequiresCapability;
 
@@ -199,17 +200,34 @@ public class CalcitePPLDedupIT extends PPLIntegTestCase {
   }
 
   /**
-   * top_hits size is capped by index.max_inner_result_window (100), so a larger dedup is not pushed
-   * down.
+   * A pushed-down dedup keeps each group's rows in a top_hits, which index.max_inner_result_window
+   * (100) caps, so a larger dedup is rejected instead of falling back to a full scan.
    */
   @Test
   public void testDedupOverMaxInnerResultWindow() throws IOException {
-    verifyDataRows(
-        executeQuery(
-            String.format("source=%s | dedup 101 gender | stats count()", TEST_INDEX_ACCOUNT)),
-        rows(202));
-    verifyNumOfRows(
-        executeQuery(String.format("source=%s | dedup 101 gender", TEST_INDEX_ACCOUNT)), 202);
+    for (String ppl :
+        List.of(
+            String.format("source=%s | dedup 101 gender | stats count()", TEST_INDEX_ACCOUNT),
+            String.format("source=%s | dedup 101 gender", TEST_INDEX_ACCOUNT))) {
+      if (isPushdownDisabled()) {
+        assertEquals(202, countRows(ppl));
+        continue;
+      }
+      ResponseException e = assertThrows(ResponseException.class, () -> executeQuery(ppl));
+      assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+      verifyErrorMessageContains(
+          e,
+          "dedup 101 exceeds index.max_inner_result_window (100) of index ["
+              + TEST_INDEX_ACCOUNT
+              + "]");
+    }
+  }
+
+  private long countRows(String ppl) throws IOException {
+    JSONObject result = executeQuery(ppl);
+    return ppl.endsWith("count()")
+        ? result.getJSONArray("datarows").getJSONArray(0).getLong(0)
+        : result.getJSONArray("datarows").length();
   }
 
   @Test

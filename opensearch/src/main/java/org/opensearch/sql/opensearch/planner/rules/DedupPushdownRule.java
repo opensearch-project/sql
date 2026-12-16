@@ -8,6 +8,7 @@ package org.opensearch.sql.opensearch.planner.rules;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
@@ -28,6 +29,8 @@ import org.apache.calcite.tools.RelBuilder;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.immutables.value.Value;
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.sql.calcite.plan.rel.LogicalDedup;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRuleConfig;
 import org.opensearch.sql.calcite.utils.PPLHintUtils;
@@ -90,13 +93,6 @@ public class DedupPushdownRule extends InterruptibleRelRule<DedupPushdownRule.Co
       return;
     }
 
-    // Each bucket keeps its rows in a top_hits, whose size the shard caps at
-    // index.max_inner_result_window.
-    if (dedup.getAllowedDuplication() > scan.getOsIndex().getMaxInnerResultWindow()) {
-      LOG.debug("Cannot pushdown the dedup since its number exceeds max_inner_result_window");
-      return;
-    }
-
     RelBuilder relBuilder = call.builder();
     relBuilder.push(project);
 
@@ -128,6 +124,26 @@ public class DedupPushdownRule extends InterruptibleRelRule<DedupPushdownRule.Co
                     != null)) {
       // fallback to non-pushdown if the dedup columns contain nested fields.
       return;
+    }
+
+    // Each bucket keeps its rows in a top_hits, whose size the shard caps at
+    // index.max_inner_result_window. Reject rather than fall back to a full scan. A status
+    // exception keeps the 400 through the planner's wrapping.
+    int allowed = dedup.getAllowedDuplication();
+    int maxInnerResultWindow = scan.getOsIndex().getMaxInnerResultWindow();
+    if (allowed > maxInnerResultWindow) {
+      throw new OpenSearchStatusException(
+          String.format(
+              Locale.ROOT,
+              "dedup %d exceeds index.max_inner_result_window (%d) of index [%s]: dedup keeps up"
+                  + " to %d documents per group. Use a dedup count of %d or less, or raise"
+                  + " index.max_inner_result_window on the index.",
+              allowed,
+              maxInnerResultWindow,
+              scan.getOsIndex().getIndexName(),
+              allowed,
+              maxInnerResultWindow),
+          RestStatus.BAD_REQUEST);
     }
 
     // 2 Push an Aggregate
