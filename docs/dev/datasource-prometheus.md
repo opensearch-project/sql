@@ -251,7 +251,7 @@ Arithmetic between series. Allowed operators : , `-`, `*`, `/`, `%`, `^`
 * Does vector_op has any meaning for event data.
     * Can we restrict vector_op for metric data only?
     * If yes, How should we identify if something is of metric data type.
-    * This can break the tenet of designing langauge grammar irrespective of the underlying datastore.
+    * This can break the tenet of designing language grammar irrespective of the underlying datastore.
 
 
 
