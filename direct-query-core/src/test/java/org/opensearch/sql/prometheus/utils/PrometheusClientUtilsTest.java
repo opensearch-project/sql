@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableList;
 import java.util.HashMap;
 import java.util.Map;
+import okhttp3.OkHttpClient;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -325,5 +326,18 @@ public class PrometheusClientUtilsTest {
     } catch (IllegalArgumentException e) {
       assertTrue(e.getMessage().contains("AUTH Type : unsupported is not supported"));
     }
+  }
+
+  @Test
+  public void testGetHttpClientTimeouts() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(PrometheusClientUtils.PROMETHEUS_URI, "http://prometheus:9090");
+
+    OkHttpClient client = PrometheusClientUtils.getHttpClient(properties, settings);
+
+    // Slow queries must be allowed to run until the call timeout, not OkHttp's 10 s read default.
+    assertEquals(60_000, client.callTimeoutMillis());
+    assertEquals(60_000, client.readTimeoutMillis());
+    assertEquals(30_000, client.connectTimeoutMillis());
   }
 }
