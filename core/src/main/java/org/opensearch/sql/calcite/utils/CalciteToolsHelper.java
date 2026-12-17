@@ -630,6 +630,15 @@ public class CalciteToolsHelper {
           .build();
     }
 
+    private static ErrorReport findErrorReport(Throwable e) {
+      for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
+        if (t instanceof ErrorReport report) {
+          return report;
+        }
+      }
+      return null;
+    }
+
     private static void enrichErrorsForSpecialCases(ErrorReport.Builder report, SQLException e) {
       String message = e.getMessage();
       if (message != null && message.contains(PLAN_PREPARATION_PREFIX) && e.getCause() != null) {
@@ -694,6 +703,11 @@ public class CalciteToolsHelper {
             throw ruleCallLimitError(e, ruleCalls);
           }
         } catch (SQLException e) {
+          // A rule that rejected the query reported it itself; keep its reason and status.
+          ErrorReport rejected = findErrorReport(e);
+          if (rejected != null) {
+            throw ErrorReport.wrap(rejected).location("while optimizing the query plan").build();
+          }
           // Detect if error is due to window functions in unsupported context (bins on time fields)
           ErrorReport.Builder report =
               ErrorReport.wrap(e)

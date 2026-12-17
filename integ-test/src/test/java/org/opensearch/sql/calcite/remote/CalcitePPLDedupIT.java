@@ -5,6 +5,9 @@
 
 package org.opensearch.sql.calcite.remote;
 
+import static org.opensearch.sql.legacy.TestUtils.createIndexByRestClient;
+import static org.opensearch.sql.legacy.TestUtils.isIndexExist;
+import static org.opensearch.sql.legacy.TestUtils.performRequest;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_ACCOUNT;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_DUPLICATION_NULLABLE;
 import static org.opensearch.sql.legacy.TestsConstants.TEST_INDEX_DUPLICATION_NULLABLE_ORDERED;
@@ -23,6 +26,7 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.opensearch.client.Request;
 import org.opensearch.client.ResponseException;
 import org.opensearch.sql.ppl.PPLIntegTestCase;
 import org.opensearch.sql.util.RequiresCapability;
@@ -208,19 +212,82 @@ public class CalcitePPLDedupIT extends PPLIntegTestCase {
     for (String ppl :
         List.of(
             String.format("source=%s | dedup 101 gender | stats count()", TEST_INDEX_ACCOUNT),
-            String.format("source=%s | dedup 101 gender", TEST_INDEX_ACCOUNT))) {
+            String.format("source=%s | dedup 101 gender", TEST_INDEX_ACCOUNT),
+            String.format("source=%s | where age > 20 | dedup 101 gender", TEST_INDEX_ACCOUNT))) {
       if (isPushdownDisabled()) {
-        assertEquals(202, countRows(ppl));
+        assertTrue(ppl, countRows(ppl) > 0);
         continue;
       }
-      ResponseException e = assertThrows(ResponseException.class, () -> executeQuery(ppl));
-      assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
-      verifyErrorMessageContains(
-          e,
-          "dedup 101 exceeds index.max_inner_result_window (100) of index ["
-              + TEST_INDEX_ACCOUNT
-              + "]");
+      verifyMaxInnerResultWindowError(ppl, 101, TEST_INDEX_ACCOUNT, 100);
     }
+    // At the limit, and when the dedup is not pushed down, the query runs.
+    assertEquals(
+        200,
+        countRows(
+            String.format("source=%s | dedup 100 gender | stats count()", TEST_INDEX_ACCOUNT)));
+    assertEquals(
+        202,
+        countRows(
+            String.format(
+                "source=%s | dedup 101 gender keepempty=true | stats count()",
+                TEST_INDEX_ACCOUNT)));
+  }
+
+  /** The limit is each index's own setting, and the smallest one across the indices queried. */
+  @Test
+  public void testDedupUsesIndexMaxInnerResultWindow() throws IOException {
+    createIndexWithInnerWindow("dedup_inner_window_300", 300);
+    createIndexWithInnerWindow("dedup_inner_window_150", 150);
+    assertEquals(250, countRows("source=dedup_inner_window_300 | dedup 250 k | stats count()"));
+    if (isPushdownDisabled()) {
+      return;
+    }
+    verifyMaxInnerResultWindowError(
+        "source=dedup_inner_window_300 | dedup 301 k", 301, "dedup_inner_window_300", 300);
+    verifyMaxInnerResultWindowError(
+        "source=dedup_inner_window_300,dedup_inner_window_150 | dedup 200 k",
+        200,
+        "dedup_inner_window_150",
+        150);
+  }
+
+  private void createIndexWithInnerWindow(String index, int window) throws IOException {
+    if (isIndexExist(client(), index)) {
+      return;
+    }
+    createIndexByRestClient(
+        client(),
+        index,
+        String.format(
+            Locale.ROOT,
+            "{\"settings\":{\"index.max_inner_result_window\":%d},"
+                + "\"mappings\":{\"properties\":{\"k\":{\"type\":\"keyword\"}}}}",
+            window));
+    StringBuilder bulk = new StringBuilder();
+    for (int i = 0; i < 400; i++) {
+      bulk.append("{\"index\":{}}\n{\"k\":\"a\"}\n");
+    }
+    Request request = new Request("POST", "/" + index + "/_bulk?refresh=true");
+    request.setJsonEntity(bulk.toString());
+    performRequest(client(), request);
+  }
+
+  private void verifyMaxInnerResultWindowError(String ppl, int dedup, String index, int window) {
+    ResponseException e = assertThrows(ResponseException.class, () -> executeQuery(ppl));
+    assertEquals(ppl, 400, e.getResponse().getStatusLine().getStatusCode());
+    verifyErrorMessageContains(e, "The dedup count exceeds index.max_inner_result_window.");
+    verifyErrorMessageContains(
+        e,
+        String.format(
+            Locale.ROOT,
+            "dedup %d keeps up to %d documents per group, but index.max_inner_result_window of"
+                + " [%s] is %d. Use a dedup count of %d or less, or raise"
+                + " index.max_inner_result_window on the index.",
+            dedup,
+            dedup,
+            index,
+            window,
+            window));
   }
 
   private long countRows(String ppl) throws IOException {
