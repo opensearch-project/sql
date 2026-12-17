@@ -153,3 +153,9 @@ fetched rows / total rows = 4/4
 +--------------+----------------------------------+
 ```
   
+## Limitations
+
+The `dedup` command has the following limitations:
+
+* **Dedup count above `index.max_inner_result_window`**: When the query is pushed down to OpenSearch, each group keeps its documents in a `top_hits` aggregation, whose size is capped by the index setting `index.max_inner_result_window` (default `100`). A larger `<int>` fails with an error. Use a smaller count, or raise `index.max_inner_result_window` on the index.
+* **Values longer than `ignore_above`**: A keyword value longer than the field's `ignore_above` setting (256 characters for dynamically mapped strings) is not indexed. When the query is pushed down to OpenSearch, `dedup` treats such a document as having an empty value and removes it, and commands that follow `dedup`, such as `stats count()`, do not see it. A `dedup` with `keepempty=true` keeps the document.

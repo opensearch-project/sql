@@ -28,6 +28,7 @@ import static org.opensearch.sql.util.MatcherUtils.assertYamlEqualsIgnoreId;
 import static org.opensearch.sql.util.MatcherUtils.verifyErrorMessageContains;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Locale;
 import org.apache.commons.text.StringEscapeUtils;
 import org.json.JSONArray;
@@ -2237,6 +2238,32 @@ public class CalciteExplainIT extends ExplainIT {
         "Unexpected EnumerableWindow — dedup fell back to the in-memory ROW_NUMBER form:\n"
             + result,
         result.contains("EnumerableWindow"));
+  }
+
+  /**
+   * An aggregate that reads no column (e.g. {@code stats count()}) after {@code dedup} must still
+   * push the dedup into the scan instead of falling back to a {@code ROW_NUMBER} window over a full
+   * scan.
+   */
+  @Test
+  public void testDedupThenCountPushDown() throws IOException {
+    enabledOnlyWhenPushdownIsEnabled();
+    for (String ppl :
+        List.of(
+            "source=opensearch-sql_test_index_account | dedup gender | stats count()",
+            "source=opensearch-sql_test_index_account | dedup gender | fields gender | stats"
+                + " count()",
+            "source=opensearch-sql_test_index_account | dedup gender | eval y = 1 | stats count()",
+            "source=opensearch-sql_test_index_account | where age > 25 | dedup gender, state |"
+                + " stats count()")) {
+      String result = explainQueryToString(ppl);
+      assertTrue(
+          "Expected dedup pushed down as AGGREGATION:\n" + ppl + "\n" + result,
+          result.contains("AGGREGATION->"));
+      assertFalse(
+          "Unexpected EnumerableWindow:\n" + ppl + "\n" + result,
+          result.contains("EnumerableWindow"));
+    }
   }
 
   public void testComplexDedup() throws IOException {

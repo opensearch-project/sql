@@ -8,6 +8,7 @@ package org.opensearch.sql.opensearch.planner.rules;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
@@ -28,10 +29,14 @@ import org.apache.calcite.tools.RelBuilder;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.immutables.value.Value;
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.sql.calcite.plan.rel.LogicalDedup;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRuleConfig;
 import org.opensearch.sql.calcite.utils.PPLHintUtils;
 import org.opensearch.sql.calcite.utils.PlanUtils;
+import org.opensearch.sql.common.error.ErrorCode;
+import org.opensearch.sql.common.error.ErrorReport;
 import org.opensearch.sql.opensearch.storage.scan.AbstractCalciteIndexScan;
 import org.opensearch.sql.opensearch.storage.scan.CalciteLogicalIndexScan;
 import org.opensearch.sql.utils.Utils;
@@ -121,6 +126,29 @@ public class DedupPushdownRule extends InterruptibleRelRule<DedupPushdownRule.Co
                     != null)) {
       // fallback to non-pushdown if the dedup columns contain nested fields.
       return;
+    }
+
+    // Each bucket keeps its rows in a top_hits, whose size the shard caps at
+    // index.max_inner_result_window. Reject rather than fall back to a full scan.
+    int allowed = dedup.getAllowedDuplication();
+    int maxInnerResultWindow = scan.getOsIndex().getMaxInnerResultWindow();
+    if (allowed > maxInnerResultWindow) {
+      String details =
+          String.format(
+              Locale.ROOT,
+              "dedup %d keeps up to %d documents per group, but index.max_inner_result_window of"
+                  + " [%s] is %d. Use a dedup count of %d or less, or raise"
+                  + " index.max_inner_result_window on the index.",
+              allowed,
+              allowed,
+              scan.getOsIndex().getMaxInnerResultWindowIndex(),
+              maxInnerResultWindow,
+              maxInnerResultWindow);
+      throw ErrorReport.wrap(new OpenSearchStatusException(details, RestStatus.BAD_REQUEST))
+          .code(ErrorCode.UNSUPPORTED_OPERATION)
+          .reason("The dedup count exceeds index.max_inner_result_window.")
+          .details(details)
+          .build();
     }
 
     // 2 Push an Aggregate

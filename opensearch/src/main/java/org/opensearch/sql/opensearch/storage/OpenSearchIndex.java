@@ -22,6 +22,7 @@ import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.util.CompositeMap;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.index.IndexSettings;
 import org.opensearch.sql.calcite.plan.AbstractOpenSearchTable;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.type.ExprCoreType;
@@ -93,6 +94,13 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
 
   /** The cached max result window setting of index. */
   private Integer cachedMaxResultWindow = null;
+
+  private static final int DEFAULT_MAX_INNER_RESULT_WINDOW =
+      IndexSettings.MAX_INNER_RESULT_WINDOW_SETTING.getDefault(
+          org.opensearch.common.settings.Settings.EMPTY);
+
+  /** The cached max inner result window setting of index. */
+  private Map.Entry<String, Integer> cachedMaxInnerResultWindow = null;
 
   /** Constructor. */
   public OpenSearchIndex(OpenSearchClient client, Settings settings, String indexName) {
@@ -198,6 +206,29 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
           new OpenSearchDescribeIndexRequest(client, indexName).getMaxResultWindow();
     }
     return cachedMaxResultWindow;
+  }
+
+  /**
+   * The smallest index.max_inner_result_window of the table's indices, which caps top_hits size.
+   */
+  public int getMaxInnerResultWindow() {
+    return smallestInnerResultWindow().getValue();
+  }
+
+  /** The index whose index.max_inner_result_window is the smallest, or the table name if unread. */
+  public String getMaxInnerResultWindowIndex() {
+    return smallestInnerResultWindow().getKey();
+  }
+
+  private Map.Entry<String, Integer> smallestInnerResultWindow() {
+    if (cachedMaxInnerResultWindow == null) {
+      cachedMaxInnerResultWindow =
+          client.getIndexMaxInnerResultWindows(indexName.getIndexNames()).entrySet().stream()
+              .min(Map.Entry.comparingByValue())
+              .<Map.Entry<String, Integer>>map(e -> Map.entry(e.getKey(), e.getValue()))
+              .orElse(Map.entry(indexName.toString(), DEFAULT_MAX_INNER_RESULT_WINDOW));
+    }
+    return cachedMaxInnerResultWindow;
   }
 
   public Integer getQueryBucketSize() {

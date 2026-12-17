@@ -16,8 +16,10 @@ import static org.opensearch.sql.executor.QueryType.PPL;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import lombok.Getter;
 import org.apache.calcite.plan.Contexts;
@@ -134,18 +136,47 @@ public class CalcitePPLAbstractTest {
    * Volcano planner the way query execution does. Returns the number of rows.
    */
   public int runWithProductionRunner(String ppl) {
+    return runWithProductionRunner(
+        ppl,
+        CalciteToolsHelper::optimize,
+        resultSet -> {
+          int rows = 0;
+          while (resultSet.next()) {
+            rows++;
+          }
+          return rows;
+        });
+  }
+
+  /** Like {@link #runWithProductionRunner}, but returns the first column of the first row. */
+  public Object runScalarWithProductionRunner(String ppl) {
+    return runScalarWithProductionRunner(ppl, CalciteToolsHelper::optimize);
+  }
+
+  /** Like {@link #runScalarWithProductionRunner(String)}, with a custom HEP optimization step. */
+  public Object runScalarWithProductionRunner(
+      String ppl, BiFunction<RelNode, CalcitePlanContext, RelNode> optimizer) {
+    return runWithProductionRunner(
+        ppl, optimizer, resultSet -> resultSet.next() ? resultSet.getObject(1) : null);
+  }
+
+  @FunctionalInterface
+  protected interface ResultSetReader<T> {
+    T read(ResultSet resultSet) throws SQLException;
+  }
+
+  private <T> T runWithProductionRunner(
+      String ppl,
+      BiFunction<RelNode, CalcitePlanContext, RelNode> optimizer,
+      ResultSetReader<T> reader) {
     CalcitePlanContext context = createBuilderContext();
     lastProductionContext = context;
     Query query = (Query) plan(pplParser, ppl);
     planTransformer.analyze(query.getPlan(), context);
-    RelNode root = CalciteToolsHelper.optimize(context.relBuilder.build(), context);
+    RelNode root = optimizer.apply(context.relBuilder.build(), context);
     try (PreparedStatement statement = CalciteToolsHelper.OpenSearchRelRunners.run(context, root);
-        java.sql.ResultSet resultSet = statement.executeQuery()) {
-      int rows = 0;
-      while (resultSet.next()) {
-        rows++;
-      }
-      return rows;
+        ResultSet resultSet = statement.executeQuery()) {
+      return reader.read(resultSet);
     } catch (SQLException e) {
       throw new RuntimeException(e);
     }

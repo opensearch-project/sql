@@ -630,6 +630,15 @@ public class CalciteToolsHelper {
           .build();
     }
 
+    private static ErrorReport findErrorReport(Throwable e) {
+      for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
+        if (t instanceof ErrorReport report) {
+          return report;
+        }
+      }
+      return null;
+    }
+
     private static void enrichErrorsForSpecialCases(ErrorReport.Builder report, SQLException e) {
       String message = e.getMessage();
       if (message != null && message.contains(PLAN_PREPARATION_PREFIX) && e.getCause() != null) {
@@ -694,6 +703,11 @@ public class CalciteToolsHelper {
             throw ruleCallLimitError(e, ruleCalls);
           }
         } catch (SQLException e) {
+          // A rule that rejected the query reported it itself; keep its reason and status.
+          ErrorReport rejected = findErrorReport(e);
+          if (rejected != null) {
+            throw ErrorReport.wrap(rejected).location("while optimizing the query plan").build();
+          }
           // Detect if error is due to window functions in unsupported context (bins on time fields)
           ErrorReport.Builder report =
               ErrorReport.wrap(e)
@@ -715,7 +729,8 @@ public class CalciteToolsHelper {
               .withRelBuilderFactory(proto(Contexts.empty()))
               .as(FilterMergeRule.Config.class)
               .toRule(),
-          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE);
+          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE,
+          PPLSimplifyDedupRule.DEDUP_SIMPLIFY_UNDER_AGGREGATE_RULE);
 
   private static final HepProgram HEP_PROGRAM =
       new HepProgramBuilder().addRuleCollection(hepRuleList).build();
@@ -726,9 +741,7 @@ public class CalciteToolsHelper {
   private static final HepProgram ANALYTICS_HEP_PROGRAM =
       new HepProgramBuilder()
           .addRuleCollection(
-              hepRuleList.stream()
-                  .filter(rule -> rule != PPLSimplifyDedupRule.DEDUP_SIMPLIFY_RULE)
-                  .toList())
+              hepRuleList.stream().filter(rule -> !(rule instanceof PPLSimplifyDedupRule)).toList())
           .build();
 
   public static RelNode optimize(RelNode plan, CalcitePlanContext context) {

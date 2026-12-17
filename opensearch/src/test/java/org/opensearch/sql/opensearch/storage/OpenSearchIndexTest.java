@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.sql.data.type.ExprCoreType.INTEGER;
@@ -197,6 +198,24 @@ class OpenSearchIndexTest {
             hasEntry("_sort", ExprCoreType.LONG),
             hasEntry("_score", ExprCoreType.FLOAT),
             hasEntry("_maxscore", ExprCoreType.FLOAT)));
+  }
+
+  @Test
+  void getMaxInnerResultWindowTakesSmallestAndCaches() {
+    OpenSearchIndex multi = new OpenSearchIndex(client, settings, "a,b");
+    when(client.getIndexMaxInnerResultWindows("a", "b")).thenReturn(Map.of("a", 500, "b", 200));
+    assertEquals(200, multi.getMaxInnerResultWindow());
+    assertEquals("b", multi.getMaxInnerResultWindowIndex());
+    assertEquals(200, multi.getMaxInnerResultWindow());
+    verify(client, times(1)).getIndexMaxInnerResultWindows("a", "b");
+  }
+
+  @Test
+  void getMaxInnerResultWindowDefaultsWhenNothingIsRead() {
+    OpenSearchIndex remote = new OpenSearchIndex(client, settings, "dead:b");
+    when(client.getIndexMaxInnerResultWindows("dead:b")).thenReturn(Map.of());
+    assertEquals(100, remote.getMaxInnerResultWindow());
+    assertEquals("dead:b", remote.getMaxInnerResultWindowIndex());
   }
 
   @Test
