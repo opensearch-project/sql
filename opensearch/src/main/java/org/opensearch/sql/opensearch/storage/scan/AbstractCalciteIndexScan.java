@@ -13,6 +13,7 @@ import static org.opensearch.sql.opensearch.storage.serde.ScriptParameterHelper.
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -55,8 +56,10 @@ import org.opensearch.search.sort.SortOrder;
 import org.opensearch.sql.ast.tree.HighlightConfig;
 import org.opensearch.sql.calcite.plan.AliasFieldsWrappable;
 import org.opensearch.sql.common.setting.Settings.Key;
+import org.opensearch.sql.data.type.ExprCoreType;
 import org.opensearch.sql.data.type.ExprType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchBinaryType;
+import org.opensearch.sql.opensearch.data.type.OpenSearchDateType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
 import org.opensearch.sql.opensearch.request.PredicateAnalyzer;
@@ -415,7 +418,10 @@ public abstract class AbstractCalciteIndexScan extends TableScan implements Alia
             } else {
               // Keyword field is optimized for sorting in OpenSearch
               String field = OpenSearchTextType.toKeywordSubField(fieldName, fieldType);
-              sortBuilder = SortBuilders.fieldSort(field).missing(missing);
+              sortBuilder =
+                  SortBuilders.fieldSort(field)
+                      .missing(missing)
+                      .unmappedType(unmappedSortType(fieldType));
             }
           }
           builders.add(sortBuilder.order(order));
@@ -429,6 +435,27 @@ public abstract class AbstractCalciteIndexScan extends TableScan implements Alia
       if (LOG.isDebugEnabled()) {
         LOG.debug("Cannot pushdown the sort {}", getCollationNames(collations), e);
       }
+    }
+    return null;
+  }
+
+  /** A shard without a mapping needs a sort type before it can apply the missing-value order. */
+  private @Nullable String unmappedSortType(@Nullable ExprType fieldType) {
+    if (fieldType == null || !osIndex.spansMultipleIndices()) {
+      return null;
+    }
+    ExprType type = fieldType.getOriginalExprType();
+    if (type instanceof OpenSearchTextType || type == ExprCoreType.STRING) {
+      // Text sorts target the keyword subfield selected by toKeywordSubField.
+      return "keyword";
+    }
+    if (type instanceof OpenSearchDateType) {
+      return "date";
+    }
+    if (ExprCoreType.numberTypes().contains(type)
+        || type == ExprCoreType.BOOLEAN
+        || type == ExprCoreType.IP) {
+      return type.typeName().toLowerCase(Locale.ROOT);
     }
     return null;
   }
@@ -463,9 +490,11 @@ public abstract class AbstractCalciteIndexScan extends TableScan implements Alia
 
         // A binary field has no doc values, so it skips the field sort and takes the script
         // sort below, which reads it from _source.
-        if (digest.isSimpleFieldReference()
-            && !(osIndex.getFieldTypes().get(digest.getFieldName())
-                instanceof OpenSearchBinaryType)) {
+        ExprType fieldType =
+            digest.isSimpleFieldReference()
+                ? osIndex.getFieldTypes().get(digest.getFieldName())
+                : null;
+        if (digest.isSimpleFieldReference() && !(fieldType instanceof OpenSearchBinaryType)) {
           String missing =
               switch (digest.getNullDirection()) {
                 case FIRST -> "_first";
@@ -474,14 +503,17 @@ public abstract class AbstractCalciteIndexScan extends TableScan implements Alia
               };
           // A text field is sorted on its keyword sub-field; without one the shard rejects the
           // sort (#6020), so keep the sort in the engine like pushDownSort does.
-          String sortField =
-              OpenSearchTextType.toKeywordSubField(
-                  digest.getFieldName(), osIndex.getFieldTypes().get(digest.getFieldName()));
+          String sortField = OpenSearchTextType.toKeywordSubField(digest.getFieldName(), fieldType);
           if (sortField == null) {
             return null;
           }
+          String unmappedType = unmappedSortType(fieldType);
           sortBuilderSuppliers.add(
-              () -> SortBuilders.fieldSort(sortField).order(order).missing(missing));
+              () ->
+                  SortBuilders.fieldSort(sortField)
+                      .order(order)
+                      .missing(missing)
+                      .unmappedType(unmappedType));
           continue;
         }
         RexNode sortExpr = digest.getEffectiveExpression(this);

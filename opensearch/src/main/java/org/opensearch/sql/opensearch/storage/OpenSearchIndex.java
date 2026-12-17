@@ -86,6 +86,8 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
   /** The cached mapping of field and type in index. */
   private Map<String, OpenSearchDataType> cachedFieldOpenSearchTypes = null;
 
+  private boolean multipleIndices;
+
   /** The cached ExprType of fields. */
   private Map<String, ExprType> cachedFieldTypes = null;
 
@@ -190,12 +192,18 @@ public class OpenSearchIndex extends AbstractOpenSearchTable {
     return cachedFieldOpenSearchTypes;
   }
 
+  /** An alias or data stream can span multiple indices even without a wildcard in its name. */
+  public boolean spansMultipleIndices() {
+    resolveFieldOpenSearchTypes();
+    return multipleIndices;
+  }
+
   /** Fetch and cache the merged field types. */
   private void resolveFieldOpenSearchTypes() {
     if (cachedFieldOpenSearchTypes == null) {
-      OpenSearchDescribeIndexRequest request =
-          new OpenSearchDescribeIndexRequest(client, indexName);
-      cachedFieldOpenSearchTypes = request.getFieldTypes();
+      var mappings = client.getIndexMappings(indexName.getIndexNames());
+      multipleIndices = mappings.size() > 1;
+      cachedFieldOpenSearchTypes = OpenSearchDescribeIndexRequest.mergeFieldTypes(mappings);
     }
   }
 
