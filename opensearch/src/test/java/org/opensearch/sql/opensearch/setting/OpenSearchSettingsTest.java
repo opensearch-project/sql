@@ -246,4 +246,23 @@ class OpenSearchSettingsTest {
         ASYNC_QUERY_EXTERNAL_SCHEDULER_INTERVAL_SETTING.get(
             org.opensearch.common.settings.Settings.builder().build()));
   }
+
+  @Test
+  void testDatasourcesPrometheusTimeoutSetting() {
+    when(clusterSettings.get(ClusterName.CLUSTER_NAME_SETTING)).thenReturn(ClusterName.DEFAULT);
+    when(clusterSettings.get(not((eq(ClusterName.CLUSTER_NAME_SETTING))))).thenReturn(null);
+    OpenSearchSettings settings = new OpenSearchSettings(clusterSettings);
+
+    org.opensearch.common.unit.TimeValue defaultTimeout =
+        settings.getSettingValue(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT);
+    assertEquals(org.opensearch.common.unit.TimeValue.timeValueMinutes(1), defaultTimeout);
+
+    OpenSearchSettings.Updater updater =
+        settings.new Updater(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT);
+    updater.accept(org.opensearch.common.unit.TimeValue.timeValueSeconds(120));
+
+    assertEquals(
+        org.opensearch.common.unit.TimeValue.timeValueSeconds(120),
+        settings.getSettingValue(Settings.Key.DATASOURCES_PROMETHEUS_TIMEOUT));
+  }
 }

@@ -286,5 +286,37 @@ public class ExecuteDirectQueryActionResponseTest {
     assertEquals(1, response.getResults().size());
     PrometheusResult result = (PrometheusResult) response.getResults().get(dataSourceName);
     assertNotNull(result);
+    assertEquals("error", result.getStatus());
+    assertEquals("bad_data", result.getErrorType());
+    assertEquals("invalid query", result.getError());
+  }
+
+  @Test
+  public void testStreamSerializationWithPrometheusErrorResult() throws IOException {
+    String queryId = "query-error-stream";
+    String sessionId = "session-error-stream";
+    String errorResult =
+        "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"Prometheus query timed out: timeout\"}";
+
+    ExecuteDirectQueryActionResponse response =
+        new ExecuteDirectQueryActionResponse(
+            queryId, errorResult, sessionId, "prom-ds", "prometheus");
+
+    ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    StreamOutput streamOutput = new OutputStreamStreamOutput(outputStream);
+    response.writeTo(streamOutput);
+    streamOutput.close();
+
+    ByteArrayInputStream inputStream = new ByteArrayInputStream(outputStream.toByteArray());
+    StreamInput streamInput = new InputStreamStreamInput(inputStream);
+    ExecuteDirectQueryActionResponse deserializedResponse =
+        new ExecuteDirectQueryActionResponse(streamInput);
+    streamInput.close();
+
+    PrometheusResult result = (PrometheusResult) deserializedResponse.getResults().get("prom-ds");
+    assertNotNull(result);
+    assertEquals("error", result.getStatus());
+    assertEquals("timeout", result.getErrorType());
+    assertEquals("Prometheus query timed out: timeout", result.getError());
   }
 }

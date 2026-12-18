@@ -27,7 +27,9 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.MockSettings;
 import org.mockito.Mockito;
 import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchTimeoutException;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestResponse;
@@ -368,6 +370,35 @@ public class RestDirectQueryManagementActionTest {
         actualResponseJson.getAsJsonObject("error").get("type").getAsString());
     Assertions.assertEquals(
         "Data source client error",
+        actualResponseJson.getAsJsonObject("error").get("details").getAsString());
+  }
+
+  @Test
+  @SneakyThrows
+  public void testTimeoutException() {
+    OpenSearchTimeoutException timeoutException =
+        new OpenSearchTimeoutException("Prometheus query timed out: timeout") {
+          @Override
+          public RestStatus status() {
+            return RestStatus.REQUEST_TIMEOUT;
+          }
+        };
+
+    ActionListener listener = makeRequest();
+    listener.onFailure(timeoutException);
+
+    ArgumentCaptor<RestResponse> responseCaptor = ArgumentCaptor.forClass(RestResponse.class);
+    Mockito.verify(channel).sendResponse(responseCaptor.capture());
+
+    RestResponse capturedResponse = responseCaptor.getValue();
+    Assertions.assertEquals(408, capturedResponse.status().getStatus());
+
+    JsonObject actualResponseJson =
+        new Gson().fromJson(capturedResponse.content().utf8ToString(), JsonObject.class);
+    Assertions.assertEquals(408, actualResponseJson.get("status").getAsInt());
+    Assertions.assertTrue(actualResponseJson.has("error"));
+    Assertions.assertEquals(
+        "Prometheus query timed out: timeout",
         actualResponseJson.getAsJsonObject("error").get("details").getAsString());
   }
 
