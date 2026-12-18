@@ -8,7 +8,6 @@ package org.opensearch.sql.opensearch.request;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -17,23 +16,15 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.index.query.QueryBuilders.boolQuery;
-import static org.opensearch.index.query.QueryBuilders.constantScoreQuery;
-import static org.opensearch.index.query.QueryBuilders.queryStringQuery;
+import static org.opensearch.index.query.QueryBuilders.matchAllQuery;
 import static org.opensearch.index.query.QueryBuilders.rangeQuery;
-import static org.opensearch.sql.calcite.plan.OpenSearchConstants.IMPLICIT_FIELD_TIMESTAMP;
+import static org.opensearch.index.query.QueryBuilders.termQuery;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -56,105 +47,31 @@ class IndexPrunerTest {
   @Mock private ResolveIndexAction.Response resolveResponse;
 
   @Nested
-  class FilterShapes {
-
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("filters")
-    void shouldFindTimeRangeFieldOnlyWhereTheProbeCanUseIt(
-        String shape, QueryBuilder filter, String expected) {
-      assertEquals(
-          Optional.ofNullable(expected),
-          IndexPruner.findTimeRangeField(
-              filter, Set.of(IMPLICIT_FIELD_TIMESTAMP, "timestamp", "time")));
-    }
-
-    private static Stream<Arguments> filters() {
-      return Stream.of(
-          arguments("bare range on the timestamp", timeRange(), "@timestamp"),
-          arguments("range on timestamp", timeRange("timestamp"), "timestamp"),
-          arguments("range on time", timeRange("time"), "time"),
-          arguments("range under must", boolQuery().must(timeRange()), "@timestamp"),
-          arguments("range under filter", boolQuery().filter(timeRange()), "@timestamp"),
-          arguments("range under should", boolQuery().should(timeRange()), "@timestamp"),
-          arguments("range under constant_score", constantScoreQuery(timeRange()), "@timestamp"),
-          arguments("no filter at all", null, null),
-          arguments("filter carrying no range", queryStringQuery("error"), null),
-          arguments("range on another field", rangeQuery("status").gte(200), null),
-          arguments(
-              "range under should beside another clause",
-              boolQuery().should(timeRange()).should(rangeQuery("status").gte(200)),
-              "@timestamp"),
-          // A negated clause cannot prove a shard disjoint, so it must not count.
-          arguments("range under must_not", boolQuery().mustNot(timeRange()), null));
-    }
-  }
-
-  @Nested
-  class GateRejections {
+  class Gates {
 
     @Test
-    void shouldNotPruneWhenExpressionIsOneConcreteIndex() {
+    void shouldNotProbeWithoutAFilter() {
+      givenIndexExpression("logs-*", null).shouldNotPrune().shouldNotProbe();
+    }
+
+    @Test
+    void shouldNotProbeAMatchAllFilter() {
+      givenIndexExpression("logs-*", matchAllQuery()).shouldNotPrune().shouldNotProbe();
+    }
+
+    @Test
+    void shouldNotPruneOneConcreteIndex() {
       givenIndexExpression(indices("logs-2024"), timeRange())
           .shouldNotPrune()
           .shouldNotProbeForMatches();
     }
 
     @Test
-    void shouldNotPruneWhenFilterHasNoTimestampRange() {
-      givenIndexExpression("logs-*", queryStringQuery("error")).shouldNotPrune().shouldNotProbe();
-    }
-  }
-
-  @Nested
-  class PruningDecisions {
-
-    @Test
-    void shouldPruneToTheMatchingIndices() {
-      givenIndexExpression(indices("logs-*"), timeRange())
-          .whenMatching("logs-e", "logs-f")
-          .shouldPruneTo("logs-e,logs-f");
-    }
-
-    @Test
-    void shouldNotPruneWhenNoIndexMatches() {
-      givenIndexExpression(indices("logs-*"), timeRange()).whenMatching().shouldNotPrune();
-    }
-
-    @Test
-    void shouldPreserveRemoteQualifiedNamesFromFieldCaps() {
-      givenIndexExpression(ds("remote:logs-*"), timeRange())
-          .whenMatching("remote:.ds-logs-a-000003", "remote:.ds-logs-b-000003")
-          .shouldPruneTo("remote:.ds-logs-a-000003,remote:.ds-logs-b-000003");
-    }
-  }
-
-  @Nested
-  class IndirectResolution {
-
-    @Test
-    void shouldNotPruneWhenExpressionResolvesToAnAlias() {
+    void shouldNotPruneAnAlias() {
       givenIndexExpression(alias("logs-*"), timeRange())
           .shouldNotPrune()
           .shouldNotProbeForMatches();
     }
-
-    @Test
-    void shouldPruneMultipleDataStreamsByBackingIndex() {
-      givenIndexExpression(ds("logs-*"), timeRange())
-          .whenMatching(".ds-logs-a-000003", ".ds-logs-b-000003")
-          .shouldPruneTo(".ds-logs-a-000003,.ds-logs-b-000003");
-    }
-
-    @Test
-    void shouldPruneAnExplicitDataStreamNameByBackingIndex() {
-      givenIndexExpression(ds("logs-a"), timeRange())
-          .whenMatching(".ds-logs-a-000003")
-          .shouldPruneTo(".ds-logs-a-000003");
-    }
-  }
-
-  @Nested
-  class ProbeFailures {
 
     @Test
     void shouldNotPruneWhenTheResolveProbeFails() {
@@ -162,121 +79,81 @@ class IndexPrunerTest {
           .shouldNotPrune()
           .shouldNotProbeForMatches();
     }
-
-    @Test
-    void shouldNotPruneWhenTheMatchProbeFails() {
-      givenIndexExpression(indices("logs-*"), timeRange()).whenMatchProbeFails().shouldNotPrune();
-    }
   }
 
   @Nested
-  class ProbeRequest {
+  class AnyFilter {
 
     @Test
-    void shouldProbeWithTheFilterExpressionAndTimestampField() {
-      QueryBuilder filter = timeRange();
+    void shouldPruneOnARangeOverAnyField() {
+      givenIndexExpression(indices("logs-*"), rangeQuery("event_time").gte("now-15m"))
+          .whenMatching("logs-a")
+          .shouldPruneTo("logs-a");
+    }
+
+    @Test
+    void shouldPruneOnAFilterWithNoRangeAtAll() {
+      givenIndexExpression(indices("logs-*"), termQuery("only_in_a", "x"))
+          .whenMatching("logs-a")
+          .shouldPruneTo("logs-a");
+    }
+
+    @Test
+    void shouldProbeTheWholeFilterForIndexMembershipOnly() {
+      QueryBuilder filter = boolQuery().filter(timeRange()).filter(termQuery("status", 500));
       ArgumentCaptor<FieldCapabilitiesRequest> captor =
           ArgumentCaptor.forClass(FieldCapabilitiesRequest.class);
-      givenIndexExpression(indices("logs-*"), filter)
+      givenIndexExpression(indices("logs-a-*,logs-b-*"), filter)
           .whenMatching("logs-a")
           .shouldPruneTo("logs-a");
       verify(node).fieldCaps(captor.capture());
 
       FieldCapabilitiesRequest probe = captor.getValue();
       assertSame(filter, probe.indexFilter());
-      assertArrayEquals(new String[] {"logs-*"}, probe.indices());
-      assertEquals(
-          "[@timestamp]|" + SearchRequest.DEFAULT_INDICES_OPTIONS,
-          Arrays.toString(probe.fields()) + "|" + probe.indicesOptions());
+      assertArrayEquals(new String[] {"logs-a-*", "logs-b-*"}, probe.indices());
+      assertArrayEquals(new String[] {"_index"}, probe.fields());
+      assertEquals(SearchRequest.DEFAULT_INDICES_OPTIONS, probe.indicesOptions());
     }
 
     @Test
-    void shouldProbeEveryNameOfACommaSeparatedExpression() {
-      ArgumentCaptor<FieldCapabilitiesRequest> captor =
-          ArgumentCaptor.forClass(FieldCapabilitiesRequest.class);
-      givenIndexExpression(indices("logs-a-*,logs-b-*"), timeRange())
-          .whenMatching("logs-a-1")
-          .shouldPruneTo("logs-a-1");
-      verify(node).fieldCaps(captor.capture());
+    void shouldPruneDataStreamsByBackingIndex() {
+      givenIndexExpression(ds("logs-*"), timeRange())
+          .whenMatching(".ds-logs-a-000003")
+          .shouldPruneTo(".ds-logs-a-000003");
+    }
 
-      assertArrayEquals(new String[] {"logs-a-*", "logs-b-*"}, captor.getValue().indices());
+    @Test
+    void shouldPruneAnExpressionNamingARemote() {
+      givenIndexExpression(indices("logs-*,remote:logs-*"), timeRange())
+          .whenMatching("logs-a", "logs-b", "logs-z", "remote:logs-r")
+          .shouldPruneTo("logs-a,logs-b,logs-z,remote:logs-r");
+    }
+
+    @Test
+    void shouldNeverSearchToProbe() {
+      givenIndexExpression(indices("logs-*"), timeRange())
+          .whenMatching("logs-a")
+          .shouldPruneTo("logs-a");
+      verify(node, never()).search(any());
     }
   }
 
-  @Nested
-  class BoundsDrivenPruning {
+  @Test
+  void shouldMatchNothingWhenNoIndexCanMatch() {
+    givenIndexExpression(indices("logs-*"), timeRange()).whenMatching().shouldMatchNothing();
+  }
 
-    @Test
-    void shouldPruneOnTheBoundsOwnRangeWithNoPushedDownFilter() {
-      givenIndexExpression(indices("logs-*"), timeRange("@timestamp"), "@timestamp")
-          .whenMatching("logs-a")
-          .shouldPruneTo("logs-a");
-    }
-
-    /** The picker's field is the index pattern's, which is not always {@code @timestamp}. */
-    @Test
-    void shouldProbeTheBoundsOwnTimeField() {
-      ArgumentCaptor<FieldCapabilitiesRequest> captor =
-          ArgumentCaptor.forClass(FieldCapabilitiesRequest.class);
-      givenIndexExpression(indices("logs-*"), timeRange("event_time"), "event_time")
-          .whenMatching("logs-a")
-          .shouldPruneTo("logs-a");
-      verify(node).fieldCaps(captor.capture());
-
-      assertArrayEquals(new String[] {"event_time"}, captor.getValue().fields());
-    }
-
-    /** Forwarded untouched, so date math reaches the index's own parser. */
-    @Test
-    void shouldProbeWithTheFilterExactlyAsGiven() {
-      ArgumentCaptor<FieldCapabilitiesRequest> captor =
-          ArgumentCaptor.forClass(FieldCapabilitiesRequest.class);
-      QueryBuilder range = timeRange("@timestamp");
-      givenIndexExpression(indices("logs-*"), range, "@timestamp")
-          .whenMatching("logs-a")
-          .shouldPruneTo("logs-a");
-      verify(node).fieldCaps(captor.capture());
-
-      assertSame(range, captor.getValue().indexFilter());
-    }
-
-    @Test
-    void shouldNotPruneAConcreteExpression() {
-      givenIndexExpression(indices("logs-2024"), timeRange("@timestamp"), "@timestamp")
-          .shouldNotPrune()
-          .shouldNotProbeForMatches();
-    }
-
-    @Test
-    void shouldNotPruneAnAlias() {
-      givenIndexExpression(alias("logs-*"), timeRange("@timestamp"), "@timestamp")
-          .shouldNotPrune()
-          .shouldNotProbeForMatches();
-    }
-
-    @Test
-    void shouldPruneADataStreamOnRequestBounds() {
-      givenIndexExpression(ds("logs-*"), timeRange("@timestamp"), "@timestamp")
-          .whenMatching(".ds-logs-a-000003", ".ds-logs-b-000003")
-          .shouldPruneTo(".ds-logs-a-000003,.ds-logs-b-000003");
-    }
-
-    @Test
-    void shouldNotPruneWhenTheProbeFails() {
-      givenIndexExpression(indices("logs-*"), timeRange("@timestamp"), "@timestamp")
-          .whenMatchProbeFails()
-          .shouldNotPrune();
-    }
+  @Test
+  void shouldNotPruneWhenTheMatchProbeFails() {
+    givenIndexExpression(indices("logs-*"), timeRange()).whenMatchProbeFails().shouldNotPrune();
   }
 
   private static QueryBuilder timeRange() {
-    return rangeQuery("@timestamp").gte("now-1d");
+    return rangeQuery("@timestamp").gte("now-15m").lte("now");
   }
 
-  /** Date math, to show the probe carries the range as given rather than re-interpreting it. */
-  private static QueryBuilder timeRange(String field) {
-    return rangeQuery(field).gte("now-15m").lte("now");
-  }
+  /** Concrete indices every local {@link #indices} expression resolves to. */
+  private static final List<String> RESOLVED = List.of("logs-a", "logs-b", "logs-z");
 
   private record Resolution(String expression, Shape shape) {
     private enum Shape {
@@ -303,13 +180,9 @@ class IndexPrunerTest {
     return new Resolution(expression, Resolution.Shape.FAILURE);
   }
 
-  /** An expression the gates reject, so nothing is ever resolved. */
+  /** An expression the filter gate rejects, so nothing is ever resolved. */
   private Fixture givenIndexExpression(String expression, QueryBuilder filter) {
-    return new Fixture(expression, filter, (String) null);
-  }
-
-  private Fixture givenIndexExpression(String expression, QueryBuilder filter, String timeField) {
-    return new Fixture(expression, filter, timeField);
+    return new Fixture(expression, filter);
   }
 
   /**
@@ -330,23 +203,33 @@ class IndexPrunerTest {
       case DATA_STREAM -> {
         whenResolved();
         when(resolveResponse.getAliases()).thenReturn(List.of());
+        ResolveIndexAction.ResolvedDataStream stream =
+            mock(ResolveIndexAction.ResolvedDataStream.class);
+        lenient().when(stream.getName()).thenReturn("logs-a");
         lenient()
-            .when(resolveResponse.getDataStreams())
-            .thenReturn(List.of(mock(ResolveIndexAction.ResolvedDataStream.class)));
+            .when(stream.getBackingIndices())
+            .thenReturn(new String[] {".ds-logs-a-000002", ".ds-logs-a-000003"});
+        lenient().when(resolveResponse.getDataStreams()).thenReturn(List.of(stream));
+        lenient().when(resolveResponse.getIndices()).thenReturn(List.of());
       }
       case INDICES -> {
         whenResolved();
         when(resolveResponse.getAliases()).thenReturn(List.of());
         lenient().when(resolveResponse.getDataStreams()).thenReturn(List.of());
+        List<ResolveIndexAction.ResolvedIndex> concrete =
+            RESOLVED.stream()
+                .map(
+                    name -> {
+                      ResolveIndexAction.ResolvedIndex index =
+                          mock(ResolveIndexAction.ResolvedIndex.class);
+                      lenient().when(index.getName()).thenReturn(name);
+                      return index;
+                    })
+                .toList();
+        lenient().when(resolveResponse.getIndices()).thenReturn(concrete);
       }
     }
-    return new Fixture(resolution.expression(), filter, (String) null);
-  }
-
-  private Fixture givenIndexExpression(
-      Resolution resolution, QueryBuilder filter, String timeField) {
-    givenIndexExpression(resolution, (QueryBuilder) null);
-    return new Fixture(resolution.expression(), filter, timeField);
+    return new Fixture(resolution.expression(), filter);
   }
 
   private void whenResolved() {
@@ -357,13 +240,11 @@ class IndexPrunerTest {
 
     private final IndexName original;
     private final QueryBuilder filter;
-    private final String timeField;
-    private IndexName result;
+    private IndexPruner.Result result;
 
-    Fixture(String expression, QueryBuilder filter, String timeField) {
+    Fixture(String expression, QueryBuilder filter) {
       this.original = new IndexName(expression);
       this.filter = filter;
-      this.timeField = timeField;
     }
 
     Fixture whenMatching(String... matching) {
@@ -380,13 +261,17 @@ class IndexPrunerTest {
     }
 
     Fixture shouldPruneTo(String expected) {
-      assertEquals(new IndexName(expected), pruned());
+      assertEquals(new IndexPruner.Result(new IndexName(expected), false), pruned());
       return this;
     }
 
-    /** Equality rather than identity: a declined probe rebuilds the expression it hands back. */
+    Fixture shouldMatchNothing() {
+      assertEquals(new IndexPruner.Result(original, true), pruned());
+      return this;
+    }
+
     Fixture shouldNotPrune() {
-      assertEquals(original, pruned());
+      assertEquals(new IndexPruner.Result(original, false), pruned());
       return this;
     }
 
@@ -404,12 +289,9 @@ class IndexPrunerTest {
     }
 
     /** Runs the pruner once, on the first assertion, so stubbing reads before acting. */
-    private IndexName pruned() {
+    private IndexPruner.Result pruned() {
       if (result == null) {
-        result =
-            timeField == null
-                ? new IndexPruner(node).prune(original, filter)
-                : new IndexPruner(node).prune(original, filter, timeField);
+        result = new IndexPruner(node).prune(original, filter);
       }
       return result;
     }
