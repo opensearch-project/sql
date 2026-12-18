@@ -231,7 +231,7 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
             if (format == Format.JSON_TREE) {
               // Use RelJsonWriter for structured JSON tree output
               try {
-                RelJsonWriter logicalWriter = new RelJsonWriter();
+                RelJsonWriter logicalWriter = JsonTreeRelWriter.create();
                 rel.explain(logicalWriter);
                 String logicalJson = logicalWriter.asString();
 
@@ -247,7 +247,7 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
                         obj -> {
                           try {
                             RelRoot relRoot = (RelRoot) obj;
-                            RelJsonWriter physicalWriter = new RelJsonWriter();
+                            RelJsonWriter physicalWriter = JsonTreeRelWriter.create();
                             relRoot.rel.explain(physicalWriter);
                             physicalJson.set(physicalWriter.asString());
                           } catch (Exception e) {
