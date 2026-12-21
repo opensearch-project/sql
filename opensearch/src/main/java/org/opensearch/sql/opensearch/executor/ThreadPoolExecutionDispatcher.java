@@ -131,11 +131,11 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               accounting = ThreadResourceAccounting.enter(cancellableTask);
               task.run();
             } catch (StackOverflowError | ExceptionInInitializerError | Exception t) {
-              // Left uncaught on this pool, any of these exits the node. A StackOverflowError (a
-              // regex/expression that recursed too deeply) is recoverable and mapped to a query
-              // error; generated query code can throw ExceptionInInitializerError when a constant
-              // fails to fold. OutOfMemoryError and other VM/linkage errors are not recoverable and
-              // still propagate to the uncaught-exception handler.
+              // StackOverflowError (a regex or expression that overflowed the stack) is caught
+              // because, left uncaught on this pool, it reaches the uncaught-exception handler and
+              // exits the node. ExceptionInInitializerError and Exception are caught to report the
+              // failure through the listener, or the client would wait forever. OutOfMemoryError
+              // and other VM/linkage errors are not in this catch and still propagate.
               Exception e = asException(t);
               Exception failure = e;
               if (OpenSearchQueryManager.timedOut(cancellableTask, deadlineExpired)) {

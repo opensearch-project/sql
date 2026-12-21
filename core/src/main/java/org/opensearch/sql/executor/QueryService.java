@@ -123,11 +123,7 @@ public class QueryService {
       // Unlike OOM, a stack overflow unwinds the stack and leaves the heap intact, so it is a
       // recoverable query error rather than a fatal VM error.
       listener.onFailure(
-          new IllegalArgumentException(
-              "Regular expression or expression evaluation recursed too deeply and was aborted"
-                  + " (possible catastrophic backtracking). The pattern or expression is too"
-                  + " complex for the input value.",
-              t));
+          new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, t));
       return;
     }
     if (t instanceof VirtualMachineError) {
