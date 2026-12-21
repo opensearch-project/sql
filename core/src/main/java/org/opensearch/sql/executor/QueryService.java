@@ -117,8 +117,18 @@ public class QueryService {
   private final CalciteRelNodeVisitor relNodeVisitor = new CalciteRelNodeVisitor(dataSourceService);
 
   /** Helper: depending on the type of error, either re-raise or propagate to the listener. */
-  private void propagateCalciteError(Throwable t, ResponseListener<?> listener)
-      throws VirtualMachineError {
+  void propagateCalciteError(Throwable t, ResponseListener<?> listener) throws VirtualMachineError {
+    if (t instanceof StackOverflowError) {
+      // Unlike OOM, a stack overflow unwinds the stack and leaves the heap intact, so it is a
+      // recoverable query error rather than a fatal VM error.
+      listener.onFailure(
+          new IllegalArgumentException(
+              "Regular expression or expression evaluation recursed too deeply and was aborted"
+                  + " (possible catastrophic backtracking). The pattern or expression is too"
+                  + " complex for the input value.",
+              t));
+      return;
+    }
     if (t instanceof VirtualMachineError) {
       // throw and fast fail the VM errors such as OOM (same with v2).
       throw (VirtualMachineError) t;

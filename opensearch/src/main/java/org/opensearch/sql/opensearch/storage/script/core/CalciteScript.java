@@ -42,7 +42,17 @@ public class CalciteScript {
       Map<String, ScriptDocValues<?>> docProvider,
       SourceLookup sourceLookup,
       Map<String, Integer> parametersToIndex) {
-    return function.apply(
-        new ScriptDataContext(docProvider, sourceLookup, params, parametersToIndex));
+    try {
+      return function.apply(
+          new ScriptDataContext(docProvider, sourceLookup, params, parametersToIndex));
+    } catch (StackOverflowError e) {
+      // Convert the Error to a query error so a per-document regex/expression that recurses too
+      // deeply does not reach the uncaught handler and halt the node.
+      throw new IllegalArgumentException(
+          "Regular expression or expression evaluation recursed too deeply and was aborted"
+              + " (possible catastrophic backtracking). The pattern or expression is too complex"
+              + " for the input value.",
+          e);
+    }
   }
 }

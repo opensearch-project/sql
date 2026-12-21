@@ -6,6 +6,8 @@
 package org.opensearch.sql.executor;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,6 +17,7 @@ import static org.mockito.Mockito.lenient;
 
 import java.util.Collections;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -89,6 +92,51 @@ class QueryServiceTest {
   @Test
   public void analyzeExceptionShouldBeCached() {
     queryService().analyzeFail().handledByOnFailure();
+  }
+
+  @Test
+  public void stackOverflowErrorIsPropagatedAsClientError() {
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    AtomicReference<Exception> captured = new AtomicReference<>();
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected onFailure to be called");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            captured.set(e);
+          }
+        };
+
+    service.propagateCalciteError(new StackOverflowError("deep recursion"), listener);
+
+    assertTrue(captured.get() instanceof IllegalArgumentException);
+    assertTrue(captured.get().getCause() instanceof StackOverflowError);
+  }
+
+  @Test
+  public void outOfMemoryErrorIsRethrownAsFatal() {
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected the VM error to be re-thrown");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            fail("A VM error other than stack overflow must not be routed to onFailure");
+          }
+        };
+    OutOfMemoryError oom = new OutOfMemoryError("heap");
+
+    OutOfMemoryError thrown =
+        assertThrows(OutOfMemoryError.class, () -> service.propagateCalciteError(oom, listener));
+    assertSame(oom, thrown);
   }
 
   @Test
