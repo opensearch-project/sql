@@ -120,8 +120,7 @@ public class QueryService {
   /** Helper: depending on the type of error, either re-raise or propagate to the listener. */
   void propagateCalciteError(Throwable t, ResponseListener<?> listener) throws VirtualMachineError {
     if (t instanceof StackOverflowError) {
-      // Unlike OOM, a stack overflow unwinds the stack and leaves the heap intact, so it is a
-      // recoverable query error rather than a fatal VM error.
+      // A stack overflow leaves the heap intact, so unlike OOM it is a recoverable query error.
       listener.onFailure(
           new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, t));
       return;
@@ -593,8 +592,6 @@ public class QueryService {
                               : SysLimit.fromSettings(settings).querySizeLimit()),
                       listener));
     } catch (StackOverflowError e) {
-      // A stack overflow unwinds the stack and leaves the heap intact, so it is a recoverable
-      // query error; convert it like the Calcite path instead of letting the Error exit the node.
       listener.onFailure(
           new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e));
     } catch (Exception e) {
