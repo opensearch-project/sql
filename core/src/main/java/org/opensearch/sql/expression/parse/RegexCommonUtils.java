@@ -39,6 +39,16 @@ public class RegexCommonUtils {
    */
   public static final long DEFAULT_MATCH_LIMIT = 100_000L;
 
+  /**
+   * Query-error message used when a per-document regex or expression recurses deeply enough to
+   * overflow the stack. Shared by the Calcite and v2 script boundaries and the coordinator error
+   * handler so the wording cannot drift between them.
+   */
+  public static final String RECURSION_ABORTED_MESSAGE =
+      "Regular expression or expression evaluation recursed too deeply and was aborted (possible"
+          + " catastrophic backtracking). The pattern or expression is too complex for the input"
+          + " value.";
+
   // Node-scoped value, pushed in by the OpenSearch settings layer on register and on dynamic
   // change. volatile so updates are visible to matching threads.
   private static volatile long matchLimit = DEFAULT_MATCH_LIMIT;

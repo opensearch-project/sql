@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -141,6 +142,54 @@ class ThreadPoolExecutionDispatcherTest {
     dispatcher.dispatch(scan, context, listener, engine);
 
     verify(engine).execute(scan, context, listener);
+  }
+
+  @Test
+  void complexPoolStackOverflowRoutedToListenerAsClientError() {
+    when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
+        .thenReturn(true);
+    when(settings.<TimeValue>getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(new TimeValue(60000));
+    doAnswer(
+            invocation -> {
+              ((Runnable) invocation.getArgument(0)).run();
+              return null;
+            })
+        .when(complexPool)
+        .execute(any(Runnable.class));
+    AbstractCalciteIndexScan scan = createMockScanWithScripts();
+    doThrow(new StackOverflowError("deep recursion")).when(engine).execute(scan, context, listener);
+
+    dispatcher.dispatch(scan, context, listener, engine);
+
+    ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+    verify(listener).onFailure(captor.capture());
+    assertInstanceOf(IllegalArgumentException.class, captor.getValue());
+    assertInstanceOf(StackOverflowError.class, captor.getValue().getCause());
+  }
+
+  @Test
+  void complexPoolOutOfMemoryIsNotSwallowed() {
+    when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
+        .thenReturn(true);
+    when(settings.<TimeValue>getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(new TimeValue(60000));
+    doAnswer(
+            invocation -> {
+              ((Runnable) invocation.getArgument(0)).run();
+              return null;
+            })
+        .when(complexPool)
+        .execute(any(Runnable.class));
+    AbstractCalciteIndexScan scan = createMockScanWithScripts();
+    OutOfMemoryError oom = new OutOfMemoryError("heap");
+    doThrow(oom).when(engine).execute(scan, context, listener);
+
+    OutOfMemoryError thrown =
+        assertThrows(
+            OutOfMemoryError.class, () -> dispatcher.dispatch(scan, context, listener, engine));
+    assertSame(oom, thrown);
+    verify(listener, never()).onFailure(any());
   }
 
   @Test

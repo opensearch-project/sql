@@ -140,6 +140,35 @@ class QueryServiceTest {
   }
 
   @Test
+  public void executePlanStackOverflowIsPropagatedAsClientError() {
+    lenient().when(planner.plan(any())).thenReturn(plan);
+    lenient().when(settings.getSettingValue(Key.QUERY_SIZE_LIMIT)).thenReturn(200);
+    lenient().when(settings.getSettingValue(Key.QUERY_BUCKET_SIZE)).thenReturn(1000);
+    doThrow(new StackOverflowError("deep recursion"))
+        .when(executionEngine)
+        .execute(any(PhysicalPlan.class), any(), any());
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    AtomicReference<Exception> captured = new AtomicReference<>();
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected onFailure to be called");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            captured.set(e);
+          }
+        };
+
+    service.executePlan(logicalPlan, PlanContext.emptyPlanContext(), listener);
+
+    assertTrue(captured.get() instanceof IllegalArgumentException);
+    assertTrue(captured.get().getCause() instanceof StackOverflowError);
+  }
+
+  @Test
   public void testExecuteWithLegacyShouldReturnCalciteErrorWhenBothFail() {
     UnsupportedOperationException calciteException =
         new UnsupportedOperationException("Calcite error");

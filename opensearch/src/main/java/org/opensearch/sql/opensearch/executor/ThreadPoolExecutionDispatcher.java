@@ -30,6 +30,7 @@ import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.executor.ExecutionDispatcher;
 import org.opensearch.sql.executor.ExecutionEngine;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.monitor.profile.ProfileContext;
 import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.tasks.CancellableTask;
@@ -65,6 +66,9 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
 
   /** Same mapping as {@code QueryService#propagateCalciteError}. */
   static Exception asException(Throwable t) {
+    if (t instanceof StackOverflowError) {
+      return new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, t);
+    }
     if (t instanceof Exception e) {
       return e;
     }
@@ -126,10 +130,12 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               // Script plans do their real work on this thread, so account it to the query here.
               accounting = ThreadResourceAccounting.enter(cancellableTask);
               task.run();
-            } catch (ExceptionInInitializerError | Exception t) {
-              // Generated query code can throw ExceptionInInitializerError when a constant fails
-              // to fold. Left uncaught on this pool, OpenSearch exits the node. Other Errors (VM
-              // errors, linkage errors, ...) still propagate to the uncaught-exception handler.
+            } catch (StackOverflowError | ExceptionInInitializerError | Exception t) {
+              // Left uncaught on this pool, any of these exits the node. A StackOverflowError (a
+              // regex/expression that recursed too deeply) is recoverable and mapped to a query
+              // error; generated query code can throw ExceptionInInitializerError when a constant
+              // fails to fold. OutOfMemoryError and other VM/linkage errors are not recoverable and
+              // still propagate to the uncaught-exception handler.
               Exception e = asException(t);
               Exception failure = e;
               if (OpenSearchQueryManager.timedOut(cancellableTask, deadlineExpired)) {

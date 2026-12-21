@@ -60,6 +60,7 @@ import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.exception.NonFallbackCalciteException;
 import org.opensearch.sql.executor.analyze.AnalyzeRecommendationBuilder;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.monitor.profile.MetricName;
 import org.opensearch.sql.monitor.profile.ProfileMetric;
 import org.opensearch.sql.monitor.profile.ProfileScope;
@@ -595,6 +596,11 @@ public class QueryService {
                               ? null
                               : SysLimit.fromSettings(settings).querySizeLimit()),
                       listener));
+    } catch (StackOverflowError e) {
+      // A stack overflow unwinds the stack and leaves the heap intact, so it is a recoverable
+      // query error; convert it like the Calcite path instead of letting the Error exit the node.
+      listener.onFailure(
+          new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e));
     } catch (Exception e) {
       listener.onFailure(e);
     }

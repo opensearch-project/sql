@@ -11,6 +11,7 @@ import org.apache.calcite.DataContext;
 import org.apache.calcite.linq4j.function.Function1;
 import org.opensearch.index.fielddata.ScriptDocValues;
 import org.opensearch.search.lookup.SourceLookup;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.opensearch.storage.script.CalciteScriptEngine.ScriptDataContext;
 
 /**
@@ -48,11 +49,7 @@ public class CalciteScript {
     } catch (StackOverflowError e) {
       // Convert the Error to a query error so a per-document regex/expression that recurses too
       // deeply does not reach the uncaught handler and halt the node.
-      throw new IllegalArgumentException(
-          "Regular expression or expression evaluation recursed too deeply and was aborted"
-              + " (possible catastrophic backtracking). The pattern or expression is too complex"
-              + " for the input value.",
-          e);
+      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e);
     }
   }
 }

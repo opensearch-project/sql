@@ -25,6 +25,7 @@ import org.opensearch.sql.expression.ExpressionNodeVisitor;
 import org.opensearch.sql.expression.ReferenceExpression;
 import org.opensearch.sql.expression.env.Environment;
 import org.opensearch.sql.expression.parse.ParseExpression;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.opensearch.data.type.OpenSearchDataType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
@@ -68,11 +69,7 @@ public class ExpressionScript {
     } catch (StackOverflowError e) {
       // Convert the Error to a query error so a per-document regex/expression that recurses too
       // deeply does not reach the uncaught handler and halt the node.
-      throw new IllegalArgumentException(
-          "Regular expression or expression evaluation recursed too deeply and was aborted"
-              + " (possible catastrophic backtracking). The pattern or expression is too complex"
-              + " for the input value.",
-          e);
+      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e);
     }
   }
 
