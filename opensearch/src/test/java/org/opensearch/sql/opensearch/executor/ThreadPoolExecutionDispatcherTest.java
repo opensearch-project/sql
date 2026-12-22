@@ -20,6 +20,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_COMPLEX_WORKER_THREAD_POOL_NAME;
 
 import java.util.List;
@@ -165,7 +166,8 @@ class ThreadPoolExecutionDispatcherTest {
     ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
     verify(listener).onFailure(captor.capture());
     assertInstanceOf(IllegalArgumentException.class, captor.getValue());
-    assertInstanceOf(StackOverflowError.class, captor.getValue().getCause());
+    assertNull(captor.getValue().getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, captor.getValue().getMessage());
   }
 
   @Test

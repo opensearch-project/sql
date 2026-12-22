@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import lombok.EqualsAndHashCode;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.index.fielddata.ScriptDocValues;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.data.type.ExprType;
@@ -36,6 +38,8 @@ import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
  */
 @EqualsAndHashCode(callSuper = false)
 public class ExpressionScript {
+
+  private static final Logger LOG = LogManager.getLogger(ExpressionScript.class);
 
   /** Expression to execute. */
   private final Expression expression;
@@ -69,7 +73,9 @@ public class ExpressionScript {
     } catch (StackOverflowError e) {
       // Convert the Error to a query error so a per-document regex/expression that recurses too
       // deeply does not reach the uncaught handler and halt the node.
-      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e);
+      LOG.warn(
+          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
+      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE);
     }
   }
 

@@ -8,9 +8,10 @@ package org.opensearch.sql.opensearch.storage.script.core;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptyMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 import static org.opensearch.sql.opensearch.storage.serde.ScriptParameterHelper.DIGESTS;
 import static org.opensearch.sql.opensearch.storage.serde.ScriptParameterHelper.SOURCES;
 
@@ -43,7 +44,8 @@ class CalciteScriptTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> script.execute(emptyMap(), mock(SourceLookup.class), emptyMap()));
-    assertInstanceOf(StackOverflowError.class, thrown.getCause());
+    assertNull(thrown.getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, thrown.getMessage());
   }
 
   @Test

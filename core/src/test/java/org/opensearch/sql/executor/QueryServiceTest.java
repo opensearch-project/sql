@@ -5,7 +5,9 @@
 
 package org.opensearch.sql.executor;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,6 +16,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 
 import java.util.Collections;
 import java.util.Optional;
@@ -114,7 +117,8 @@ class QueryServiceTest {
     service.propagateCalciteError(new StackOverflowError("deep recursion"), listener);
 
     assertTrue(captured.get() instanceof IllegalArgumentException);
-    assertTrue(captured.get().getCause() instanceof StackOverflowError);
+    assertNull(captured.get().getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, captured.get().getMessage());
   }
 
   @Test
@@ -165,7 +169,8 @@ class QueryServiceTest {
     service.executePlan(logicalPlan, PlanContext.emptyPlanContext(), listener);
 
     assertTrue(captured.get() instanceof IllegalArgumentException);
-    assertTrue(captured.get().getCause() instanceof StackOverflowError);
+    assertNull(captured.get().getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, captured.get().getMessage());
   }
 
   @Test

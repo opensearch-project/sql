@@ -42,12 +42,13 @@ public class RegexCommonUtils {
   /**
    * Query-error message used when a per-document regex or expression recurses deeply enough to
    * overflow the stack. Shared by the Calcite and v2 script boundaries and the coordinator error
-   * handler so the wording cannot drift between them.
+   * handler so the wording cannot drift between them. The {@link StackOverflowError} is logged, not
+   * chained as the cause: error reporting and the concurrent search phase surface a chained cause
+   * in place of this message.
    */
   public static final String RECURSION_ABORTED_MESSAGE =
-      "Regular expression or expression evaluation recursed too deeply and was aborted (possible"
-          + " catastrophic backtracking). The pattern or expression is too complex for the input"
-          + " value.";
+      "Expression evaluation recursed too deeply and was aborted; simplify the regular expression"
+          + " or reduce the nesting or length of the input.";
 
   // Node-scoped value, pushed in by the OpenSearch settings layer on register and on dynamic
   // change. volatile so updates are visible to matching threads.

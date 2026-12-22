@@ -9,6 +9,8 @@ import java.util.Map;
 import lombok.EqualsAndHashCode;
 import org.apache.calcite.DataContext;
 import org.apache.calcite.linq4j.function.Function1;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.index.fielddata.ScriptDocValues;
 import org.opensearch.search.lookup.SourceLookup;
 import org.opensearch.sql.expression.parse.RegexCommonUtils;
@@ -20,6 +22,8 @@ import org.opensearch.sql.opensearch.storage.script.CalciteScriptEngine.ScriptDa
  */
 @EqualsAndHashCode(callSuper = false)
 public class CalciteScript {
+
+  private static final Logger LOG = LogManager.getLogger(CalciteScript.class);
 
   /** Function to execute. */
   private final Function1<DataContext, Object[]> function;
@@ -49,7 +53,9 @@ public class CalciteScript {
     } catch (StackOverflowError e) {
       // Convert the Error to a query error so a per-document regex/expression that recurses too
       // deeply does not reach the uncaught handler and halt the node.
-      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, e);
+      LOG.warn(
+          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
+      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE);
     }
   }
 }

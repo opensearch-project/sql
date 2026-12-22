@@ -67,7 +67,7 @@ public class CalciteRegexStackOverflowIT extends PPLIntegTestCase {
         assertRejectedAndNodeStaysUp(
             String.format(
                 "source=%s | eval x=replace(msg, '%s', 'z') | fields x | head 1", INDEX, PATTERN));
-    assertErrorType(e, "StackOverflowError");
+    assertRecursionAbortedError(e);
   }
 
   /** Evaluated on the complex worker thread pool. */
@@ -76,7 +76,17 @@ public class CalciteRegexStackOverflowIT extends PPLIntegTestCase {
     ResponseException e =
         assertRejectedAndNodeStaysUp(
             String.format("source=%s | parse msg '(?<c>%s)' | head 1", INDEX, PATTERN));
-    assertErrorType(e, "StackOverflowError");
+    assertRecursionAbortedError(e);
+  }
+
+  /** Grouped on an evaluated value: pushed down as a script aggregation unless pushdown is off. */
+  @Test
+  public void testStatsByRegexpMatchIsRejectedAndNodeStaysUp() throws IOException {
+    ResponseException e =
+        assertRejectedAndNodeStaysUp(
+            String.format(
+                "source=%s | eval m=regexp_match(msg, '%s') | stats count() by m", INDEX, PATTERN));
+    assertThat(e.getMessage(), Matchers.containsString("recursed too deeply"));
   }
 
   private ResponseException assertRejectedAndNodeStaysUp(String query) throws IOException {
@@ -88,8 +98,9 @@ public class CalciteRegexStackOverflowIT extends PPLIntegTestCase {
     return e;
   }
 
-  private void assertErrorType(ResponseException e, String type) throws IOException {
-    JSONObject body = new JSONObject(getResponseBody(e.getResponse()));
-    assertEquals(type, body.getJSONObject("error").getString("type"));
+  private void assertRecursionAbortedError(ResponseException e) throws IOException {
+    JSONObject error = new JSONObject(getResponseBody(e.getResponse())).getJSONObject("error");
+    assertEquals("IllegalArgumentException", error.getString("type"));
+    assertThat(error.getString("details"), Matchers.containsString("recursed too deeply"));
   }
 }
