@@ -70,6 +70,21 @@ public class CalcitePPLLookupTest extends CalcitePPLAbstractTest {
   }
 
   @Test
+  public void testBackticksAreNotPartOfTheFieldNames() {
+    // Quoting a field name must give the same plan as the unquoted name.
+    RelNode quoted = getRelNode("source=EMP | lookup DEPT `DEPTNO` replace `LOC`");
+    RelNode plain = getRelNode("source=EMP | lookup DEPT DEPTNO replace LOC");
+    verifyLogical(quoted, org.apache.calcite.plan.RelOptUtil.toString(plain).replace("\r\n", "\n"));
+  }
+
+  @Test
+  public void testBackticksWithAlias() {
+    RelNode quoted = getRelNode("source=EMP | lookup DEPT `DEPTNO` replace `LOC` AS `LOCATION`");
+    RelNode plain = getRelNode("source=EMP | lookup DEPT DEPTNO replace LOC AS LOCATION");
+    verifyLogical(quoted, org.apache.calcite.plan.RelOptUtil.toString(plain).replace("\r\n", "\n"));
+  }
+
+  @Test
   public void testReplaceAs() {
     String ppl = "source=EMP | lookup DEPT DEPTNO replace LOC as JOB";
     RelNode root = getRelNode(ppl);
