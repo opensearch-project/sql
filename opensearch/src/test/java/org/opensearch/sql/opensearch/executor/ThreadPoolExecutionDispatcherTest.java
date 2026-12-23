@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -540,6 +541,8 @@ class ThreadPoolExecutionDispatcherTest {
             new org.opensearch.common.util.concurrent.ThreadContext(
                 org.opensearch.common.settings.Settings.EMPTY));
     CancellableTask task = mock(CancellableTask.class);
+    // Tracked, as a sync query's task is.
+    when(taskManager.getCancellableTask(anyLong())).thenReturn(task);
     OpenSearchQueryManager.setCancellableTask(task);
     AtomicReference<Runnable> onTimeout = new AtomicReference<>();
     when(threadPool.schedule(any(Runnable.class), any(TimeValue.class), any()))

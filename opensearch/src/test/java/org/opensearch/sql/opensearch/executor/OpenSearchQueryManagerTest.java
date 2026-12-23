@@ -12,16 +12,20 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.opensearch.action.admin.cluster.node.tasks.get.GetTaskAction.TASKS_ORIGIN;
 
 import java.sql.SQLException;
 import java.util.Collections;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
@@ -163,40 +168,49 @@ class OpenSearchQueryManagerTest {
   }
 
   @Test
-  public void expireCancelsTheTaskAndItsDescendantsBeforeInterruptingTheThread() {
-    CancellableTask task = mock(CancellableTask.class);
-    when(task.isCancelled()).thenReturn(false);
-    ThreadPool threadPool = mock(ThreadPool.class);
-    when(threadPool.getThreadContext())
-        .thenReturn(new ThreadContext(org.opensearch.common.settings.Settings.EMPTY));
-    AtomicBoolean interruptedWhileCancelling = new AtomicBoolean();
+  public void expireBansTheChildrenBeforeItMarksTheTaskOrInterruptsTheThread() {
+    CancellableTask task = queryTask(7L, TaskId.EMPTY_TASK_ID);
+    // Tracked, as a sync query's task is when its deadline expires.
+    when(taskManager.getCancellableTask(7L)).thenReturn(task);
+    AtomicBoolean markedWhenBanned = new AtomicBoolean(true);
+    AtomicBoolean interruptedWhenBanned = new AtomicBoolean(true);
     doAnswer(
             invocation -> {
-              interruptedWhileCancelling.set(Thread.currentThread().isInterrupted());
+              markedWhenBanned.set(task.isCancelled());
+              interruptedWhenBanned.set(Thread.currentThread().isInterrupted());
               return null;
             })
         .when(taskManager)
         .cancelTaskAndDescendants(any(), any(), anyBoolean(), any());
 
     OpenSearchQueryManager.expire(
-        task, Thread.currentThread(), TimeValue.timeValueSeconds(5), threadPool, () -> taskManager);
+        task,
+        Thread.currentThread(),
+        TimeValue.timeValueSeconds(5),
+        threadPool(),
+        () -> taskManager);
 
     assertTrue(Thread.interrupted());
-    verify(task).cancel("Query execution timed out after 5s");
     verify(taskManager)
         .cancelTaskAndDescendants(
             eq(task), eq("Query execution timed out after 5s"), eq(false), any());
-    // The task manager cancels the descendants before the thread is interrupted.
-    assertFalse(interruptedWhileCancelling.get());
+    // The task manager records the child nodes before it marks the task, so a query that fails on
+    // the mark and unregisters its task still has its searches cancelled.
+    assertFalse(markedWhenBanned.get());
+    assertFalse(interruptedWhenBanned.get());
+    // This task manager marks nothing, so the reason timedOut() reads is the one expire sets.
+    assertEquals("Query execution timed out after 5s", task.getReasonCancelled());
+    // The ban covered the children of a tracked task, so none is looked up by its parent id.
+    verifyNoMoreInteractions(taskManager);
   }
 
   @Test
   public void expireCancelsTheDescendantsAsTheSystem() {
     CancellableTask task = mock(CancellableTask.class);
     when(task.isCancelled()).thenReturn(false);
+    // Tracked, as a sync query's task is.
+    when(taskManager.getCancellableTask(anyLong())).thenReturn(task);
     ThreadContext threadContext = new ThreadContext(org.opensearch.common.settings.Settings.EMPTY);
-    ThreadPool threadPool = mock(ThreadPool.class);
-    when(threadPool.getThreadContext()).thenReturn(threadContext);
     threadContext.putTransient("user", "alice");
     AtomicReference<String> origin = new AtomicReference<>();
     AtomicReference<String> user = new AtomicReference<>();
@@ -210,12 +224,87 @@ class OpenSearchQueryManagerTest {
         .cancelTaskAndDescendants(any(), any(), anyBoolean(), any());
 
     OpenSearchQueryManager.expire(
-        task, Thread.currentThread(), TimeValue.timeValueSeconds(5), threadPool, () -> taskManager);
+        task,
+        Thread.currentThread(),
+        TimeValue.timeValueSeconds(5),
+        threadPool(threadContext),
+        () -> taskManager);
     Thread.interrupted();
 
     assertEquals(TASKS_ORIGIN, origin.get());
     assertNull(user.get());
     assertEquals("alice", threadContext.getTransient("user"));
+  }
+
+  @Test
+  public void expireCancelsTheChildrenByTheirParentIdOnceTheTaskIsNoLongerTracked() {
+    CancellableTask task = queryTask(7L, TaskId.EMPTY_TASK_ID);
+    CancellableTask search = queryTask(11L, new TaskId("node-1", 7L));
+    CancellableTask sameIdOnAnotherNode = queryTask(12L, new TaskId("node-2", 7L));
+    CancellableTask childOfAnotherTask = queryTask(13L, new TaskId("node-1", 8L));
+    DiscoveryNode localNode = mock(DiscoveryNode.class);
+    when(localNode.getId()).thenReturn("node-1");
+    when(taskManager.localNode()).thenReturn(localNode);
+    when(taskManager.getCancellableTasks())
+        .thenReturn(Map.of(11L, search, 12L, sameIdOnAnotherNode, 13L, childOfAnotherTask));
+    // The async submit answers while expire runs, so the task is tracked until the task manager
+    // call and gone after it. Only a check made after the call finds the search.
+    AtomicBoolean unregistered = new AtomicBoolean();
+    when(taskManager.getCancellableTask(7L))
+        .thenAnswer(invocation -> unregistered.get() ? null : task);
+    ThreadContext threadContext = new ThreadContext(org.opensearch.common.settings.Settings.EMPTY);
+    threadContext.putTransient("user", "alice");
+    AtomicReference<String> userWhenCancellingTheSearch = new AtomicReference<>("not cancelled");
+    AtomicBoolean markedWhenCancellingTheSearch = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              CancellableTask cancelled = invocation.getArgument(0);
+              if (cancelled == task) {
+                unregistered.set(true);
+              } else {
+                userWhenCancellingTheSearch.set(threadContext.getTransient("user"));
+                markedWhenCancellingTheSearch.set(task.isCancelled());
+              }
+              return null;
+            })
+        .when(taskManager)
+        .cancelTaskAndDescendants(any(), any(), anyBoolean(), any());
+
+    OpenSearchQueryManager.expire(
+        task,
+        Thread.currentThread(),
+        TimeValue.timeValueSeconds(5),
+        threadPool(threadContext),
+        () -> taskManager);
+
+    assertTrue(Thread.interrupted());
+    verify(taskManager)
+        .cancelTaskAndDescendants(
+            eq(search), eq("Query execution timed out after 5s"), eq(false), any());
+    verify(taskManager, never())
+        .cancelTaskAndDescendants(eq(sameIdOnAnotherNode), any(), anyBoolean(), any());
+    verify(taskManager, never())
+        .cancelTaskAndDescendants(eq(childOfAnotherTask), any(), anyBoolean(), any());
+    // Sent as the system, after the task is marked, so the query starts no other search.
+    assertNull(userWhenCancellingTheSearch.get());
+    assertTrue(markedWhenCancellingTheSearch.get());
+  }
+
+  @Test
+  public void expireStillMarksTheTaskAndInterruptsTheThreadWhenCancellingFails() {
+    CancellableTask task = queryTask(7L, TaskId.EMPTY_TASK_ID);
+
+    OpenSearchQueryManager.expire(
+        task,
+        Thread.currentThread(),
+        TimeValue.timeValueSeconds(5),
+        threadPool(),
+        () -> {
+          throw new IllegalStateException("Task manager is not available yet");
+        });
+
+    assertTrue(Thread.interrupted());
+    assertEquals("Query execution timed out after 5s", task.getReasonCancelled());
   }
 
   /**
@@ -261,6 +350,27 @@ class OpenSearchQueryManagerTest {
         mock(ThreadPool.class),
         () -> taskManager);
     assertTrue(Thread.interrupted());
+  }
+
+  private static ThreadPool threadPool() {
+    return threadPool(new ThreadContext(org.opensearch.common.settings.Settings.EMPTY));
+  }
+
+  private static ThreadPool threadPool(ThreadContext threadContext) {
+    ThreadPool threadPool = mock(ThreadPool.class);
+    when(threadPool.getThreadContext()).thenReturn(threadContext);
+    return threadPool;
+  }
+
+  /** A real task, which keeps the first reason it is cancelled with, as a query's task does. */
+  private static CancellableTask queryTask(long id, TaskId parent) {
+    return new CancellableTask(
+        id, "transport", "cluster:admin/opensearch/ppl", "", parent, Collections.emptyMap()) {
+      @Override
+      public boolean shouldCancelChildrenOnCancellation() {
+        return true;
+      }
+    };
   }
 
   /**

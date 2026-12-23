@@ -19,6 +19,7 @@ import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.executor.QueryId;
 import org.opensearch.sql.executor.QueryManager;
@@ -166,12 +167,13 @@ public class OpenSearchQueryManager implements QueryManager {
 
   /**
    * Stops a query whose deadline expired. Cancelling reaches work that is not blocked on I/O, since
-   * {@code OpenSearchIndexEnumerator#moveNext} tests {@link CancellableTask#isCancelled()} per row;
-   * the interrupt releases a thread blocked on a fetch. Cancelling through the task manager also
+   * {@code OpenSearchIndexEnumerator#moveNext} tests {@link CancellableTask#isCancelled()} per row.
+   * The interrupt releases a thread blocked on a fetch. Cancelling through the task manager also
    * cancels the query's cancellable child tasks, such as its searches, and refuses the child
-   * requests it would start afterwards, such as a point-in-time creation. This only works while the
-   * task manager still tracks the query's task, so the timeout of an asynchronous query, whose
-   * submit task has already returned, cancels no child task.
+   * requests it would start afterwards, such as a point-in-time creation. Once the task manager no
+   * longer tracks the query's task, as for an asynchronous query whose submit has returned, the
+   * query's running children are found by their parent task id instead, and a child request started
+   * after that is not refused.
    */
   static void expire(
       @Nullable CancellableTask cancelTask,
@@ -179,21 +181,62 @@ public class OpenSearchQueryManager implements QueryManager {
       TimeValue timeout,
       ThreadPool threadPool,
       Supplier<TaskManager> taskManager) {
-    if (cancelTask != null && !cancelTask.isCancelled()) {
-      String reason = TIMEOUT_REASON_PREFIX + timeout;
-      // Sets the reason timedOut() reads, even when the task manager no longer tracks the task.
-      cancelTask.cancel(reason);
-      // Sends the bans as the system, not the query's user, as OpenSearch does when a REST channel
-      // closes. On this node the ban runs inline, so it takes effect before the interrupt. A
-      // point-in-time creation already running is cancelled only where OpenSearch makes it
-      // cancellable.
-      try (StoredContext ignored = threadPool.getThreadContext().stashWithOrigin(TASKS_ORIGIN)) {
-        taskManager
-            .get()
-            .cancelTaskAndDescendants(cancelTask, reason, false, ActionListener.wrap(() -> {}));
+    try {
+      if (cancelTask != null && !cancelTask.isCancelled()) {
+        cancelWithChildren(cancelTask, TIMEOUT_REASON_PREFIX + timeout, threadPool, taskManager);
+      }
+    } finally {
+      // Also when cancelling failed, so a thread blocked on a fetch is still released.
+      executionThread.interrupt();
+    }
+  }
+
+  /**
+   * Cancels the query's task and the tasks it started. Runs as the system, not the query's user, as
+   * OpenSearch does when a REST channel closes. On this node the bans run inline, so they take
+   * effect before the interrupt. A point-in-time creation already running is cancelled only where
+   * OpenSearch makes it cancellable. A failure is logged, as {@code TransportPPLQueryAction} does
+   * when it cancels an async query's searches.
+   */
+  private static void cancelWithChildren(
+      CancellableTask task,
+      String reason,
+      ThreadPool threadPool,
+      Supplier<TaskManager> taskManager) {
+    try (StoredContext ignored = threadPool.getThreadContext().stashWithOrigin(TASKS_ORIGIN)) {
+      TaskManager manager;
+      try {
+        manager = taskManager.get();
+        // Records the child nodes before it marks the task, so the searches are still cancelled if
+        // the query fails on the mark and unregisters its task.
+        manager.cancelTaskAndDescendants(task, reason, false, ActionListener.wrap(() -> {}));
+      } finally {
+        // Sets the reason timedOut() reads when the call above did not mark the task, because the
+        // task manager no longer tracks it or the call failed. Otherwise a no-op.
+        task.cancel(reason);
+      }
+      // Checked after the call. A task is never registered again, so one tracked now was tracked
+      // during the call, which banned its children.
+      if (manager.getCancellableTask(task.getId()) == null) {
+        cancelChildren(manager, task, reason);
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to cancel the searches of timed-out query task {}", task.getId(), e);
+    }
+  }
+
+  /**
+   * Cancels the tasks on this node whose parent is {@code parent}, as {@code _tasks/_cancel} with a
+   * {@code parent_task_id} does on each node. The query starts its child requests through this
+   * node's client, so their tasks are all registered here.
+   */
+  private static void cancelChildren(TaskManager manager, CancellableTask parent, String reason) {
+    TaskId parentId = new TaskId(manager.localNode().getId(), parent.getId());
+    for (CancellableTask child : manager.getCancellableTasks().values()) {
+      if (parentId.equals(child.getParentTaskId())) {
+        manager.cancelTaskAndDescendants(child, reason, false, ActionListener.wrap(() -> {}));
       }
     }
-    executionThread.interrupt();
   }
 
   private Runnable withCurrentContext(final Runnable task) {
