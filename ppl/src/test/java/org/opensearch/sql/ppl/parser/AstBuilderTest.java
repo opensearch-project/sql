@@ -1126,6 +1126,7 @@ public class AstBuilderTest extends AstPlanningTestBase {
                 defaultStatsArgs())));
   }
 
+  @Test
   public void testTrendline() {
     assertEqual(
         "source=t | trendline sma(5, test_field) as test_field_alias sma(1, test_field_2) as"
