@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.lucene.search.TotalHits;
@@ -64,6 +65,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
@@ -82,12 +84,14 @@ import org.opensearch.sql.opensearch.data.type.OpenSearchAliasType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchDataType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
+import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
 import org.opensearch.sql.opensearch.mapping.IndexMapping;
 import org.opensearch.sql.opensearch.request.OpenSearchQueryRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchScrollRequest;
 import org.opensearch.sql.opensearch.response.OpenSearchResponse;
+import org.opensearch.tasks.CancellableTask;
 import org.opensearch.transport.RemoteClusterService;
 import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.node.NodeClient;
@@ -648,6 +652,44 @@ class OpenSearchNodeClientTest {
     when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
         .thenReturn(actionFuture);
     assertThrows(RuntimeException.class, () -> client.createPit(createPitRequest));
+  }
+
+  @Test
+  @SneakyThrows
+  void create_pit_is_a_child_of_the_query_task_and_delete_pit_is_not() {
+    CancellableTask task = mock(CancellableTask.class);
+    when(task.getId()).thenReturn(7L);
+    when(nodeClient.getLocalNodeId()).thenReturn("node-1");
+    ActionFuture<CreatePitResponse> created = mock(ActionFuture.class);
+    when(created.get()).thenReturn(mock(CreatePitResponse.class));
+    // Read as each request is sent, which is when OpenSearch registers it under its parent.
+    AtomicReference<TaskId> createParent = new AtomicReference<>();
+    AtomicReference<TaskId> deleteParent = new AtomicReference<>();
+    when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              createParent.set(invocation.<CreatePitRequest>getArgument(1).getParentTask());
+              return created;
+            });
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              deleteParent.set(invocation.<DeletePitRequest>getArgument(1).getParentTask());
+              return mock(ActionFuture.class);
+            });
+
+    OpenSearchQueryManager.setCancellableTask(task);
+    try {
+      client.createPit(
+          new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY));
+      client.deletePit(new DeletePitRequest("samplePitId"));
+    } finally {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+
+    assertEquals(new TaskId("node-1", 7L), createParent.get());
+    // OpenSearch refuses new children of a cancelled task, so a child delete would leak the PIT.
+    assertFalse(deleteParent.get().isSet());
   }
 
   @Test

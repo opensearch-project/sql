@@ -57,6 +57,7 @@ import org.opensearch.sql.monitor.profile.ProfileScope;
 import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
+import org.opensearch.sql.opensearch.executor.TaskManagerProvider;
 import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.tracing.TracingPhaseListener;
 import org.opensearch.sql.opensearch.setting.OpenSearchSettings;
@@ -130,6 +131,7 @@ public class TransportPPLQueryAction
       OpenSearchQueryJobService queryJobService,
       OpenSearchSecurityAdapter securityAdapter,
       RemoteClusterServiceProvider remoteClusters,
+      TaskManagerProvider taskManagerProvider,
       TaskResourceTrackingService taskResourceTrackingService) {
     super(PPLQueryAction.NAME, transportService, actionFilters, TransportPPLQueryRequest::new);
     this.clientRef = client;
@@ -139,8 +141,9 @@ public class TransportPPLQueryAction
     this.taskResourceTrackingService = taskResourceTrackingService;
     this.queryInsights =
         new PPLQueryInsightsCoordinator(clusterService, transportService, client.threadPool());
-    // The plugin's components are created before any TransportService exists; fill it here.
+    // The plugin's components are created before any TransportService exists, so fill them here.
     remoteClusters.set(transportService.getRemoteClusterService());
+    taskManagerProvider.set(transportService.getTaskManager());
 
     ModulesBuilder modules = new ModulesBuilder();
     modules.add(new OpenSearchPluginModule(extensionsHolder.engines(), tracer));
@@ -151,6 +154,7 @@ public class TransportPPLQueryAction
         b -> {
           b.bind(NodeClient.class).toInstance(client);
           b.bind(RemoteClusterServiceProvider.class).toInstance(remoteClusters);
+          b.bind(TaskManagerProvider.class).toInstance(taskManagerProvider);
           b.bind(org.opensearch.sql.common.setting.Settings.class).toInstance(pluginSettings);
           b.bind(DataSourceService.class).toInstance(dataSourceService);
           b.bind(ClusterService.class).toInstance(clusterService);
@@ -199,7 +203,7 @@ public class TransportPPLQueryAction
               contextProvider,
               pluginSettingsRef,
               new org.opensearch.sql.opensearch.executor.ThreadPoolExecutionDispatcher(
-                  clientRef.threadPool(), pluginSettingsRef));
+                  clientRef.threadPool(), pluginSettingsRef, () -> taskManager));
     }
   }
 

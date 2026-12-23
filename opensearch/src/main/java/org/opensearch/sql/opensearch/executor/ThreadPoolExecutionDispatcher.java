@@ -11,6 +11,7 @@ import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.metadata.JaninoRelMetadataProvider;
@@ -33,6 +34,7 @@ import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.monitor.profile.ProfileContext;
 import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.tasks.CancellableTask;
+import org.opensearch.tasks.TaskManager;
 import org.opensearch.threadpool.Scheduler.Cancellable;
 import org.opensearch.threadpool.ThreadPool;
 
@@ -48,6 +50,7 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
 
   private final ThreadPool threadPool;
   private final Settings settings;
+  private final Supplier<TaskManager> taskManager;
 
   @Override
   public void dispatch(
@@ -101,7 +104,8 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
                     () -> {
                       LOG.warn("Query execution timed out after {}. Stopping the query.", timeout);
                       deadlineExpired.set(true);
-                      OpenSearchQueryManager.expire(cancellableTask, executionThread, timeout);
+                      OpenSearchQueryManager.expire(
+                          cancellableTask, executionThread, timeout, threadPool, taskManager);
                     },
                     timeout,
                     ThreadPool.Names.GENERIC);

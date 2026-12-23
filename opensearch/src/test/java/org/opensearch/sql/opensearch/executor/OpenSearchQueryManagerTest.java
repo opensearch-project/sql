@@ -8,13 +8,17 @@ package org.opensearch.sql.opensearch.executor;
 import static org.junit.Assert.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.action.admin.cluster.node.tasks.get.GetTaskAction.TASKS_ORIGIN;
 
 import java.sql.SQLException;
 import java.util.Collections;
@@ -28,6 +32,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.tasks.TaskId;
@@ -42,12 +47,15 @@ import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.executor.execution.AbstractPlan;
 import org.opensearch.sql.executor.execution.QueryPlan;
 import org.opensearch.tasks.CancellableTask;
+import org.opensearch.tasks.TaskManager;
 import org.opensearch.threadpool.Scheduler;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
 
 @ExtendWith(MockitoExtension.class)
 class OpenSearchQueryManagerTest {
+
+  @Mock private TaskManager taskManager;
 
   @Mock private QueryId queryId;
 
@@ -92,7 +100,7 @@ class OpenSearchQueryManagerTest {
         .when(worker)
         .execute(any());
     doAnswer(invocation -> mockScheduledTask).when(threadPool).schedule(any(), any(), any());
-    new OpenSearchQueryManager(nodeClient, settings).submit(queryPlan);
+    new OpenSearchQueryManager(nodeClient, settings, () -> taskManager).submit(queryPlan);
 
     assertTrue(isRun.get());
   }
@@ -127,7 +135,9 @@ class OpenSearchQueryManagerTest {
     WorkerPoolSaturatedException e =
         assertThrows(
             WorkerPoolSaturatedException.class,
-            () -> new OpenSearchQueryManager(nodeClient, settings).submit(queryPlan));
+            () ->
+                new OpenSearchQueryManager(nodeClient, settings, () -> taskManager)
+                    .submit(queryPlan));
     assertEquals("[sql-worker] thread pool is saturated; retry later", e.getMessage());
     assertFalse(isRun.get());
   }
@@ -153,14 +163,59 @@ class OpenSearchQueryManagerTest {
   }
 
   @Test
-  public void expireCancelsTheTaskAndInterruptsTheThread() {
+  public void expireCancelsTheTaskAndItsDescendantsBeforeInterruptingTheThread() {
     CancellableTask task = mock(CancellableTask.class);
     when(task.isCancelled()).thenReturn(false);
+    ThreadPool threadPool = mock(ThreadPool.class);
+    when(threadPool.getThreadContext())
+        .thenReturn(new ThreadContext(org.opensearch.common.settings.Settings.EMPTY));
+    AtomicBoolean interruptedWhileCancelling = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              interruptedWhileCancelling.set(Thread.currentThread().isInterrupted());
+              return null;
+            })
+        .when(taskManager)
+        .cancelTaskAndDescendants(any(), any(), anyBoolean(), any());
 
-    OpenSearchQueryManager.expire(task, Thread.currentThread(), TimeValue.timeValueSeconds(5));
+    OpenSearchQueryManager.expire(
+        task, Thread.currentThread(), TimeValue.timeValueSeconds(5), threadPool, () -> taskManager);
 
     assertTrue(Thread.interrupted());
     verify(task).cancel("Query execution timed out after 5s");
+    verify(taskManager)
+        .cancelTaskAndDescendants(
+            eq(task), eq("Query execution timed out after 5s"), eq(false), any());
+    // The task manager cancels the descendants before the thread is interrupted.
+    assertFalse(interruptedWhileCancelling.get());
+  }
+
+  @Test
+  public void expireCancelsTheDescendantsAsTheSystem() {
+    CancellableTask task = mock(CancellableTask.class);
+    when(task.isCancelled()).thenReturn(false);
+    ThreadContext threadContext = new ThreadContext(org.opensearch.common.settings.Settings.EMPTY);
+    ThreadPool threadPool = mock(ThreadPool.class);
+    when(threadPool.getThreadContext()).thenReturn(threadContext);
+    threadContext.putTransient("user", "alice");
+    AtomicReference<String> origin = new AtomicReference<>();
+    AtomicReference<String> user = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              origin.set(threadContext.getTransient(ThreadContext.ACTION_ORIGIN_TRANSIENT_NAME));
+              user.set(threadContext.getTransient("user"));
+              return null;
+            })
+        .when(taskManager)
+        .cancelTaskAndDescendants(any(), any(), anyBoolean(), any());
+
+    OpenSearchQueryManager.expire(
+        task, Thread.currentThread(), TimeValue.timeValueSeconds(5), threadPool, () -> taskManager);
+    Thread.interrupted();
+
+    assertEquals(TASKS_ORIGIN, origin.get());
+    assertNull(user.get());
+    assertEquals("alice", threadContext.getTransient("user"));
   }
 
   /**
@@ -199,7 +254,12 @@ class OpenSearchQueryManagerTest {
 
   @Test
   public void expireToleratesAQueryWithNoTask() {
-    OpenSearchQueryManager.expire(null, Thread.currentThread(), TimeValue.timeValueSeconds(5));
+    OpenSearchQueryManager.expire(
+        null,
+        Thread.currentThread(),
+        TimeValue.timeValueSeconds(5),
+        mock(ThreadPool.class),
+        () -> taskManager);
     assertTrue(Thread.interrupted());
   }
 
@@ -246,7 +306,7 @@ class OpenSearchQueryManagerTest {
         .when(worker)
         .execute(any());
 
-    new OpenSearchQueryManager(nodeClient, settings).submit(queryPlan);
+    new OpenSearchQueryManager(nodeClient, settings, () -> taskManager).submit(queryPlan);
   }
 
   @AfterEach
@@ -323,7 +383,7 @@ class OpenSearchQueryManagerTest {
         .execute(any());
     doAnswer(invocation -> mockScheduledTask).when(threadPool).schedule(any(), any(), any());
 
-    new OpenSearchQueryManager(nodeClient, settings).submit(queryPlan);
+    new OpenSearchQueryManager(nodeClient, settings, () -> taskManager).submit(queryPlan);
   }
 
   /** CancellableTask that counts the accounting scopes the engine opens on it. */

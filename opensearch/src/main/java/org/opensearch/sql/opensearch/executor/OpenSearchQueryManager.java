@@ -5,14 +5,19 @@
 
 package org.opensearch.sql.opensearch.executor;
 
+import static org.opensearch.action.admin.cluster.node.tasks.get.GetTaskAction.TASKS_ORIGIN;
+
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.executor.QueryId;
@@ -20,6 +25,7 @@ import org.opensearch.sql.executor.QueryManager;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.executor.execution.AbstractPlan;
 import org.opensearch.tasks.CancellableTask;
+import org.opensearch.tasks.TaskManager;
 import org.opensearch.threadpool.Scheduler;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
@@ -33,6 +39,8 @@ public class OpenSearchQueryManager implements QueryManager {
   private final NodeClient nodeClient;
 
   private final Settings settings;
+
+  private final Supplier<TaskManager> taskManager;
 
   public static final String SQL_WORKER_THREAD_POOL_NAME = "sql-worker";
   public static final String SQL_COMPLEX_WORKER_THREAD_POOL_NAME = "sql-complex-worker";
@@ -92,7 +100,7 @@ public class OpenSearchQueryManager implements QueryManager {
                         LOG.warn(
                             "Query execution timed out after {}. Stopping the query.", timeout);
                         deadlineExpired.set(true);
-                        expire(cancelTask, executionThread, timeout);
+                        expire(cancelTask, executionThread, timeout, threadPool, taskManager);
                       },
                       timeout,
                       ThreadPool.Names.GENERIC);
@@ -159,12 +167,31 @@ public class OpenSearchQueryManager implements QueryManager {
   /**
    * Stops a query whose deadline expired. Cancelling reaches work that is not blocked on I/O, since
    * {@code OpenSearchIndexEnumerator#moveNext} tests {@link CancellableTask#isCancelled()} per row;
-   * the interrupt releases a thread blocked on a fetch.
+   * the interrupt releases a thread blocked on a fetch. Cancelling through the task manager also
+   * cancels the query's cancellable child tasks, such as its searches, and refuses the child
+   * requests it would start afterwards, such as a point-in-time creation. This only works while the
+   * task manager still tracks the query's task, so the timeout of an asynchronous query, whose
+   * submit task has already returned, cancels no child task.
    */
   static void expire(
-      @Nullable CancellableTask cancelTask, Thread executionThread, TimeValue timeout) {
+      @Nullable CancellableTask cancelTask,
+      Thread executionThread,
+      TimeValue timeout,
+      ThreadPool threadPool,
+      Supplier<TaskManager> taskManager) {
     if (cancelTask != null && !cancelTask.isCancelled()) {
-      cancelTask.cancel(TIMEOUT_REASON_PREFIX + timeout);
+      String reason = TIMEOUT_REASON_PREFIX + timeout;
+      // Sets the reason timedOut() reads, even when the task manager no longer tracks the task.
+      cancelTask.cancel(reason);
+      // Sends the bans as the system, not the query's user, as OpenSearch does when a REST channel
+      // closes. On this node the ban runs inline, so it takes effect before the interrupt. A
+      // point-in-time creation already running is cancelled only where OpenSearch makes it
+      // cancellable.
+      try (StoredContext ignored = threadPool.getThreadContext().stashWithOrigin(TASKS_ORIGIN)) {
+        taskManager
+            .get()
+            .cancelTaskAndDescendants(cancelTask, reason, false, ActionListener.wrap(() -> {}));
+      }
     }
     executionThread.interrupt();
   }
