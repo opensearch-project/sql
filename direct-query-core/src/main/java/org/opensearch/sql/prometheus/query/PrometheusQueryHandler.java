@@ -6,7 +6,10 @@
 package org.opensearch.sql.prometheus.query;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -97,17 +100,49 @@ public class PrometheusQueryHandler implements QueryHandler<PrometheusClient> {
       }
     } catch (NumberFormatException e) {
       return createErrorJson("Invalid time format: " + e.getMessage());
+    } catch (InterruptedIOException e) {
+      // OkHttp callTimeout throws InterruptedIOException("timeout"), while readTimeout throws
+      // SocketTimeoutException (which extends InterruptedIOException).
+      LOG.error("Prometheus query timed out or was interrupted", e);
+      String message = safeErrorMessage(e);
+      if (isTimeoutException(e)) {
+        return createErrorJson("timeout", "Prometheus query timed out: " + message);
+      }
+      return createErrorJson(message);
     } catch (PrometheusClientException e) {
       LOG.error("Prometheus client error executing query", e);
-      return createErrorJson(e.getMessage());
+      return createErrorJson(safeErrorMessage(e));
     } catch (IOException e) {
       LOG.error("Error executing query", e);
-      return createErrorJson(e.getMessage());
+      return createErrorJson(safeErrorMessage(e));
     }
   }
 
+  private boolean isTimeoutException(InterruptedIOException e) {
+    if (e instanceof SocketTimeoutException) {
+      return true;
+    }
+    String message = e.getMessage();
+    return message != null && message.toLowerCase(Locale.ROOT).contains("timeout");
+  }
+
+  private String safeErrorMessage(Throwable e) {
+    String message = e.getMessage();
+    return (message != null && !message.isEmpty()) ? message : e.getClass().getSimpleName();
+  }
+
   private String createErrorJson(String message) {
-    return new JSONObject().put("error", message).toString();
+    return createErrorJson(null, message);
+  }
+
+  private String createErrorJson(String errorType, String message) {
+    JSONObject json = new JSONObject();
+    if (errorType != null) {
+      json.put("status", "error");
+      json.put("errorType", errorType);
+    }
+    json.put("error", message);
+    return json.toString();
   }
 
   @Override

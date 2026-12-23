@@ -7,6 +7,7 @@ package org.opensearch.sql.directquery;
 
 import java.io.IOException;
 import java.util.UUID;
+import org.json.JSONObject;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.sql.datasource.client.DataSourceClient;
 import org.opensearch.sql.datasource.client.DataSourceClientFactory;
@@ -57,16 +58,25 @@ public class DirectQueryExecutorServiceImpl implements DirectQueryExecutorServic
                     try {
                       return handler.executeQuery(client, request);
                     } catch (IOException e) {
-                      return "{\"error\": \"Error executing query: " + e.getMessage() + "\"}";
+                      return createErrorJson("Error executing query: " + safeErrorMessage(e));
                     }
                   })
               .orElse("{\"error\": \"Unsupported data source type\"}");
 
     } catch (Exception e) {
-      result = "{\"error\": \"" + e.getMessage() + "\"}";
+      result = createErrorJson(safeErrorMessage(e));
     }
 
     return new ExecuteDirectQueryResponse(queryId, result, sessionId, dataSourceType);
+  }
+
+  private String safeErrorMessage(Throwable e) {
+    String message = e.getMessage();
+    return (message != null && !message.isEmpty()) ? message : e.getClass().getSimpleName();
+  }
+
+  private String createErrorJson(String message) {
+    return new JSONObject().put("error", message).toString();
   }
 
   @Override
