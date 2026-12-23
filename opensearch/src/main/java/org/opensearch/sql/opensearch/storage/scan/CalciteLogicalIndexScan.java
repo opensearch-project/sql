@@ -7,9 +7,11 @@ package org.opensearch.sql.opensearch.storage.scan;
 
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -382,7 +384,7 @@ public class CalciteLogicalIndexScan extends AbstractCalciteIndexScan implements
               osIndex,
               aggregate.getRowType(),
               pushDownContext.cloneForAggregate(aggregate, project));
-      List<String> schema = buildSchema();
+      Set<String> schema = new HashSet<>(buildSchema());
       Map<String, ExprType> fieldTypes =
           this.osIndex.getAllFieldTypes().entrySet().stream()
               .filter(entry -> schema.contains(entry.getKey()))
