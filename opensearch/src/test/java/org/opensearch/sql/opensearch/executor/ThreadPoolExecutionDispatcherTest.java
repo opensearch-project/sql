@@ -11,7 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -49,6 +52,7 @@ import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.opensearch.storage.scan.AbstractCalciteIndexScan;
 import org.opensearch.sql.opensearch.storage.scan.context.PushDownContext;
 import org.opensearch.tasks.CancellableTask;
+import org.opensearch.tasks.TaskManager;
 import org.opensearch.threadpool.Scheduler.Cancellable;
 import org.opensearch.threadpool.Scheduler.ScheduledCancellable;
 import org.opensearch.threadpool.ThreadPool;
@@ -63,12 +67,13 @@ class ThreadPoolExecutionDispatcherTest {
   @Mock private ResponseListener<ExecutionEngine.QueryResponse> listener;
   @Mock private ExecutionEngine engine;
   @Mock private ExecutorService complexPool;
+  @Mock private TaskManager taskManager;
 
   private ThreadPoolExecutionDispatcher dispatcher;
 
   @BeforeEach
   void setUp() {
-    dispatcher = new ThreadPoolExecutionDispatcher(threadPool, settings);
+    dispatcher = new ThreadPoolExecutionDispatcher(threadPool, settings, () -> taskManager);
     when(threadPool.executor(SQL_COMPLEX_WORKER_THREAD_POOL_NAME)).thenReturn(complexPool);
     // Mock schedule calls to return non-null cancellables (for both outer dispatch and inner
     // timeout)
@@ -523,6 +528,51 @@ class ThreadPoolExecutionDispatcherTest {
     // null-listener catch keeps the exception from escaping.
     verify(scope).close();
     assertNull(OpenSearchQueryManager.getCancellableTask());
+  }
+
+  @Test
+  void complexPoolTimeoutCancelsTheTaskWithItsDescendantsAndInterruptsTheThread() {
+    when(settings.<Boolean>getSettingValue(Settings.Key.SQL_COMPLEX_WORKER_POOL_ENABLED))
+        .thenReturn(true);
+    when(settings.<TimeValue>getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(TimeValue.timeValueSeconds(5));
+    when(threadPool.getThreadContext())
+        .thenReturn(
+            new org.opensearch.common.util.concurrent.ThreadContext(
+                org.opensearch.common.settings.Settings.EMPTY));
+    CancellableTask task = mock(CancellableTask.class);
+    // Tracked, as a sync query's task is.
+    when(taskManager.getCancellableTask(anyLong())).thenReturn(task);
+    OpenSearchQueryManager.setCancellableTask(task);
+    AtomicReference<Runnable> onTimeout = new AtomicReference<>();
+    when(threadPool.schedule(any(Runnable.class), any(TimeValue.class), any()))
+        .thenAnswer(
+            invocation -> {
+              onTimeout.set(invocation.getArgument(0));
+              return mock(ScheduledCancellable.class);
+            });
+    doAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(0).run();
+              return null;
+            })
+        .when(complexPool)
+        .execute(any(Runnable.class));
+    AtomicBoolean interrupted = new AtomicBoolean();
+
+    // The deadline passes while the plan runs on the complex pool.
+    dispatcher.dispatchTask(
+        createMockScanWithScripts(),
+        context,
+        () -> {
+          onTimeout.get().run();
+          interrupted.set(Thread.currentThread().isInterrupted());
+        });
+
+    verify(taskManager)
+        .cancelTaskAndDescendants(
+            eq(task), eq("Query execution timed out after 5s"), eq(false), any());
+    assertTrue(interrupted.get());
   }
 
   private static RelNode createMockNode(RelNode... children) {

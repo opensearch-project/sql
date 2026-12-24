@@ -26,6 +26,7 @@ import javax.annotation.Nullable;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.action.ActionRequest;
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsResponse;
@@ -311,7 +312,7 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     }
   }
 
-  private void applyParentTask(SearchRequest req) {
+  private void applyParentTask(ActionRequest req) {
     CancellableTask task = OpenSearchQueryManager.getCancellableTask();
     if (task != null) {
       req.setParentTask(new TaskId(client.getLocalNodeId(), task.getId()));
@@ -405,6 +406,10 @@ public class OpenSearchNodeClient implements OpenSearchClient {
 
   @Override
   public String createPit(CreatePitRequest createPitRequest) {
+    // A child of the query's task, so once the query is cancelled, a PIT creation it starts is
+    // refused. One already running is cancelled only where OpenSearch makes PIT creation
+    // cancellable.
+    applyParentTask(createPitRequest);
     ActionFuture<CreatePitResponse> execute =
         this.client.execute(CreatePitAction.INSTANCE, createPitRequest);
     try {
@@ -425,6 +430,8 @@ public class OpenSearchNodeClient implements OpenSearchClient {
 
   @Override
   public void deletePit(DeletePitRequest deletePitRequest) {
+    // Not a child of the query's task. OpenSearch refuses new children of a cancelled task, and the
+    // PIT must still be deleted after a cancellation.
     ActionFuture<DeletePitResponse> execute =
         this.client.execute(DeletePitAction.INSTANCE, deletePitRequest);
     try {

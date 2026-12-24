@@ -37,6 +37,7 @@ import org.opensearch.sql.opensearch.client.OpenSearchNodeClient;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
 import org.opensearch.sql.opensearch.executor.OpenSearchExecutionEngine;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
+import org.opensearch.sql.opensearch.executor.TaskManagerProvider;
 import org.opensearch.sql.opensearch.executor.ThreadPoolExecutionDispatcher;
 import org.opensearch.sql.opensearch.executor.protector.ExecutionProtector;
 import org.opensearch.sql.opensearch.executor.protector.OpenSearchExecutionProtector;
@@ -111,8 +112,9 @@ public class OpenSearchPluginModule extends AbstractModule {
 
   @Provides
   @Singleton
-  public QueryManager queryManager(NodeClient nodeClient, Settings settings) {
-    return new OpenSearchQueryManager(nodeClient, settings);
+  public QueryManager queryManager(
+      NodeClient nodeClient, Settings settings, TaskManagerProvider taskManagerProvider) {
+    return new OpenSearchQueryManager(nodeClient, settings, taskManagerProvider);
   }
 
   @Provides
@@ -172,13 +174,14 @@ public class OpenSearchPluginModule extends AbstractModule {
       DataSourceService dataSourceService,
       ExecutionEngine executionEngine,
       Settings settings,
-      NodeClient nodeClient) {
+      NodeClient nodeClient,
+      TaskManagerProvider taskManagerProvider) {
     Analyzer analyzer =
         new Analyzer(
             new ExpressionAnalyzer(functionRepository), dataSourceService, functionRepository);
     Planner planner = new Planner(LogicalPlanOptimizer.create(), settings);
     ExecutionDispatcher executionDispatcher =
-        new ThreadPoolExecutionDispatcher(nodeClient.threadPool(), settings);
+        new ThreadPoolExecutionDispatcher(nodeClient.threadPool(), settings, taskManagerProvider);
     QueryService queryService =
         new QueryService(
             analyzer, executionEngine, planner, dataSourceService, settings, executionDispatcher);

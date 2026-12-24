@@ -109,6 +109,7 @@ import org.opensearch.sql.opensearch.client.OpenSearchNodeClient;
 import org.opensearch.sql.opensearch.client.PluginClient;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
 import org.opensearch.sql.opensearch.data.value.FlatObjectValues;
+import org.opensearch.sql.opensearch.executor.TaskManagerProvider;
 import org.opensearch.sql.opensearch.setting.OpenSearchSettings;
 import org.opensearch.sql.opensearch.storage.OpenSearchDataSourceFactory;
 import org.opensearch.sql.opensearch.storage.rest.CoreEndpointsProvider;
@@ -215,6 +216,9 @@ public class SQLPlugin extends Plugin
    */
   private final RemoteClusterServiceProvider remoteClusters = new RemoteClusterServiceProvider();
 
+  /** Filled by TransportPPLQueryAction, as {@link #remoteClusters} is. */
+  private final TaskManagerProvider taskManagerProvider = new TaskManagerProvider();
+
   private DataSourceServiceImpl dataSourceService;
   private OpenSearchAsyncQueryScheduler asyncQueryScheduler;
   private Injector injector;
@@ -304,7 +308,7 @@ public class SQLPlugin extends Plugin
                     contextProvider,
                     pluginSettings,
                     new org.opensearch.sql.opensearch.executor.ThreadPoolExecutionDispatcher(
-                        client.threadPool(), pluginSettings));
+                        client.threadPool(), pluginSettings, taskManagerProvider));
           }
           return cached[0];
         };
@@ -483,6 +487,7 @@ public class SQLPlugin extends Plugin
           b.bind(DataSourceService.class).toInstance(dataSourceService);
           b.bind(ClusterService.class).toInstance(clusterService);
           b.bind(RemoteClusterServiceProvider.class).toInstance(remoteClusters);
+          b.bind(TaskManagerProvider.class).toInstance(taskManagerProvider);
         });
     modules.add(new AsyncExecutorServiceModule());
     modules.add(new DirectQueryModule());
@@ -528,7 +533,8 @@ public class SQLPlugin extends Plugin
         extensionsHolder,
         queryJobService,
         securityAdapter,
-        remoteClusters);
+        remoteClusters,
+        taskManagerProvider);
   }
 
   @Override
