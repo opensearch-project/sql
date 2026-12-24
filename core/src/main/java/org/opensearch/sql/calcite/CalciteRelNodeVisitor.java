@@ -3107,8 +3107,9 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     List<String> mainFields = context.relBuilder.peek(1).getRowType().getFieldNames();
     if (!node.isOverride()) {
       // 6. if override = false, drop all the duplicated columns in subsearch before join
+      Set<String> mainFieldSet = new HashSet<>(mainFields);
       List<String> subsearchProjectList =
-          subsearchFields.stream().filter(r -> !mainFields.contains(r)).toList();
+          subsearchFields.stream().filter(r -> !mainFieldSet.contains(r)).toList();
       context.relBuilder.project(context.relBuilder.fields(subsearchProjectList));
     }
 
@@ -3138,8 +3139,14 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       List<RexNode> finalProjections = new ArrayList<>();
       List<String> finalFieldNames = new ArrayList<>();
       int mainFieldCount = mainFields.size();
+      Map<String, Integer> subsearchFieldIndexes = new HashMap<>();
+      for (int i = 0; i < subsearchFields.size(); i++) {
+        subsearchFieldIndexes.putIfAbsent(subsearchFields.get(i), i);
+      }
       Set<String> duplicatedFields =
-          mainFields.stream().filter(subsearchFields::contains).collect(Collectors.toSet());
+          mainFields.stream()
+              .filter(subsearchFieldIndexes::containsKey)
+              .collect(Collectors.toSet());
       RexNode caseCondition =
           context.relBuilder.equals(
               context.relBuilder.field(ROW_NUMBER_COLUMN_FOR_MAIN),
@@ -3151,7 +3158,7 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         }
         finalFieldNames.add(mainFieldName);
         if (duplicatedFields.contains(mainFieldName)) {
-          int subsearchFieldIndex = mainFieldCount + subsearchFields.indexOf(mainFieldName);
+          int subsearchFieldIndex = mainFieldCount + subsearchFieldIndexes.get(mainFieldName);
           // build case("_row_number_main_" = "_row_number_subsearch_", subsearchField, mainField)
           // using subsearch value when join condition matched, otherwise main value
           RexNode caseExpr =
