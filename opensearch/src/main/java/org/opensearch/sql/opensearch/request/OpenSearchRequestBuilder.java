@@ -176,7 +176,7 @@ public class OpenSearchRequestBuilder {
 
   private IndexPruner.Result prune(OpenSearchRequest.IndexName indexName, OpenSearchClient client) {
     if (!Boolean.TRUE.equals(settings.getSettingValue(Settings.Key.QUERY_PRUNING_ENABLED))) {
-      return new IndexPruner.Result(indexName, false);
+      return IndexPruner.Result.unchanged(indexName);
     }
 
     if (pruned == null) {
@@ -186,7 +186,7 @@ public class OpenSearchRequestBuilder {
               .getNodeClient()
               .map(
                   nodeClient -> new IndexPruner(nodeClient).prune(indexName, sourceBuilder.query()))
-              .orElse(new IndexPruner.Result(indexName, false));
+              .orElse(IndexPruner.Result.unchanged(indexName));
       log.info(
           "Index expression has {} names after pruning, matches nothing: {}",
           pruned.indexName().getIndexNames().length,

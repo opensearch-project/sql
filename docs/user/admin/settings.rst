@@ -218,7 +218,7 @@ Prunes a wildcard index expression or an explicitly named data stream down to th
 
 Pruning happens at two points:
 
-1. A query that reads past ``index.max_result_window`` or is paginated, and so opens a PIT, is pruned by the filter pushed down to its search, on any field. An index is left out when none of its shards can match that filter, as decided by the same check a search uses to skip shards. When no index can match, the query returns no rows without opening a PIT or running a search. Other reads are not pruned here, since a search skips the shards that cannot match on its own.
+1. A query that reads past ``index.max_result_window`` or is paginated, and so opens a PIT, is pruned by the filter pushed down to its search. An index is left out when none of its shards can match that filter, as decided by the same check a search uses to skip shards: a range on a date field, of any name, outside the values the shard holds, or a condition on a field the index does not map. Other conditions, such as equality or a numeric range, never leave an index out. When no index can match, the query returns no rows without opening a PIT or running a search. Other reads are not pruned here, since a search skips the shards that cannot match on its own.
 2. The ``start_time`` and ``end_time`` request parameters described below narrow the indices every query reads, including the schema it resolves.
 
 A query with no filter is left untouched, and any failure while probing the cluster falls back to querying the full expression. Weigh these limitations before turning it off:

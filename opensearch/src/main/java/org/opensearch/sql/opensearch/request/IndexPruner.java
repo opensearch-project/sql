@@ -24,9 +24,10 @@ import org.opensearch.transport.client.node.NodeClient;
  * of operations that do no pruning of their own, such as PIT creation.
  *
  * <p>Field caps checks the filter on each shard the way a search's can-match phase does: an index
- * is left out only when every shard rewrites the filter to match nothing. So any filter can be
- * probed, on any field. Field caps also leaves out, without saying so, an index it failed to check,
- * such as one whose shards are unavailable; its documents are then missing from the result.
+ * is left out only when every shard rewrites the filter to match nothing, which a date range
+ * outside the shard's values or a field the index does not map can do. Field caps also leaves out,
+ * without saying so, an index it failed to check, such as one whose shards are unavailable; its
+ * documents are then missing from the result.
  */
 @Log4j2
 @RequiredArgsConstructor
