@@ -11,10 +11,12 @@ import static org.opensearch.sql.util.MatcherUtils.rows;
 import static org.opensearch.sql.util.MatcherUtils.schema;
 import static org.opensearch.sql.util.MatcherUtils.verifyDataRowsInOrder;
 import static org.opensearch.sql.util.MatcherUtils.verifySchema;
+import static org.opensearch.sql.util.TestUtils.performRequest;
 
 import java.io.IOException;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.opensearch.client.Request;
 import org.opensearch.sql.ppl.PPLIntegTestCase;
 
 public class CalcitePPLSortIT extends PPLIntegTestCase {
@@ -220,6 +222,44 @@ public class CalcitePPLSortIT extends PPLIntegTestCase {
         rows("Nanette", 32838),
         rows("Amber JOHnny", 39225),
         rows("Dillard", 48086));
+  }
+
+  @Test
+  public void testSortAcrossIndicesWithUnmappedField() throws IOException {
+    Request bulk = new Request("POST", "/_bulk?refresh=true");
+    bulk.setJsonEntity(
+        """
+        {"index":{"_index":"sort6006-a","_id":"1"}}
+        {"id":1,"attributes":{"latency":1.5}}
+        {"index":{"_index":"sort6006-a","_id":"2"}}
+        {"id":2,"attributes":{"latency":2.5}}
+        {"index":{"_index":"sort6006-a","_id":"3"}}
+        {"id":3}
+        {"index":{"_index":"sort6006-b","_id":"4"}}
+        {"id":4}
+        """);
+    performRequest(client(), bulk);
+
+    // Both a missing value (3) and an unmapped field (4) sort as null. Break ties by id.
+    verifyDataRowsInOrder(
+        executeQuery("source=sort6006-* | sort attributes.latency, id | head 10 | fields id"),
+        rows(3),
+        rows(4),
+        rows(1),
+        rows(2));
+    verifyDataRowsInOrder(
+        executeQuery("source=sort6006-* | sort -attributes.latency, id | fields id"),
+        rows(2),
+        rows(1),
+        rows(3),
+        rows(4));
+    verifyDataRowsInOrder(
+        executeQuery(
+            "source=sort6006-* | eval k = abs(5 - id) | sort attributes.latency, k | fields id"),
+        rows(4),
+        rows(3),
+        rows(1),
+        rows(2));
   }
 
   @Test
