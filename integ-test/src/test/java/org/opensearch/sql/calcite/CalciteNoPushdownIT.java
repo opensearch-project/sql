@@ -61,6 +61,7 @@ import org.opensearch.sql.ppl.PPLIntegTestCase;
   CalciteObjectFieldOperateIT.class,
   CalciteOperatorIT.class,
   CalciteParseCommandIT.class,
+  CalcitePartialFilterPushdownIT.class,
   CalcitePPLRestIT.class,
   CalcitePPLAggregationIT.class,
   CalcitePPLAppendcolIT.class,
