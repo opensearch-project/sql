@@ -81,12 +81,12 @@ public class OpenSearchStorageEngine implements StorageEngine {
         .getNodeClient()
         .map(
             node -> {
+              // Nothing matching keeps the full expression: the schema still has to resolve, and
+              // the scan's own probe then reads nothing.
               String pruned =
                   new IndexPruner(node)
-                      .prune(
-                          new OpenSearchRequest.IndexName(name),
-                          timeRangeQuery(bounds),
-                          bounds.getTimeField())
+                      .prune(new OpenSearchRequest.IndexName(name), timeRangeQuery(bounds))
+                      .indexName()
                       .toString();
               if (!pruned.equals(name)) {
                 log.info("Pruned index expression from {} to {}", name, pruned);

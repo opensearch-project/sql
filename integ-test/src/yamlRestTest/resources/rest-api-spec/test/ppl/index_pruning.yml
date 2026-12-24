@@ -61,7 +61,7 @@ teardown:
         ignore: 404
   - do:
       indices.delete:
-        index: 'pruning-it-*,pruning-time-*,pruning-timestamp-*,pruning-mixed-*,pruning-nomap-*'
+        index: 'pruning-it-*,pruning-time-*,pruning-timestamp-*,pruning-mixed-*,pruning-nomap-*,pruning-evt-*,pruning-field-*'
         ignore_unavailable: true
   - do:
       indices.delete_index_template:
@@ -205,7 +205,7 @@ teardown:
         pruning-it-2026-03: {total: {search: {point_in_time_total: 1}}}
 
 ---
-"Declines to prune when the filter has no range":
+"Equality on a mapped field does not prune":
   - do:
       headers: {Content-Type: 'application/json'}
       ppl:
@@ -222,7 +222,7 @@ teardown:
         pruning-it-2026-03: {total: {search: {point_in_time_total: 1}}}
 
 ---
-"Declines to prune when the range is not on the timestamp":
+"A numeric range does not prune":
   - do:
       headers: {Content-Type: 'application/json'}
       ppl:
@@ -510,3 +510,127 @@ teardown:
       indices:
         pruning-nomap-a: {total: {search: {point_in_time_total: 1}}}
         pruning-nomap-b: {total: {search: {point_in_time_total: 0}}}
+
+---
+"Reads nothing and opens no PIT when no index is in range":
+  - do:
+      headers: {Content-Type: 'application/json'}
+      ppl:
+        body:
+          query: "source=pruning-it-* | where @timestamp >= '2025-01-01 00:00:00' and @timestamp <= '2025-12-31 23:59:59' | head 5"
+  - match: {total: 0}
+  - do:
+      delete_all_pits: {}
+  - do:
+      indices.stats: {index: 'pruning-it-*', metric: search, filter_path: 'indices.*.total.search.point_in_time_total'}
+  - match:
+      indices:
+        pruning-it-2026-01: {total: {search: {point_in_time_total: 0}}}
+        pruning-it-2026-02: {total: {search: {point_in_time_total: 0}}}
+        pruning-it-2026-03: {total: {search: {point_in_time_total: 0}}}
+
+---
+"Aggregates over a scan that reads nothing":
+  - do:
+      headers: {Content-Type: 'application/json'}
+      ppl:
+        body:
+          query: "source=pruning-it-* | where @timestamp >= '2025-01-01 00:00:00' and @timestamp <= '2025-12-31 23:59:59' | head 5 | stats count() as c"
+  - match: {datarows: [[0]]}
+  - do:
+      delete_all_pits: {}
+  - do:
+      indices.stats: {index: 'pruning-it-*', metric: search, filter_path: '_all.total.search.point_in_time_total'}
+  - match: {_all.total.search.point_in_time_total: 0}
+
+---
+"Reads nothing when request bounds match no index":
+  - do:
+      headers: {Content-Type: 'application/json'}
+      ppl:
+        body:
+          query: "source=pruning-it-* | where @timestamp >= '2025-01-01 00:00:00' and @timestamp <= '2025-12-31 23:59:59' | fields body, status | head 5"
+          start_time: '2025-01-01T00:00:00Z'
+          end_time: '2025-12-31T23:59:59Z'
+  # Not a 4xx: the schema still resolves against every index.
+  - match: {total: 0}
+  - length: {schema: 2}
+  - do:
+      delete_all_pits: {}
+  - do:
+      indices.stats: {index: 'pruning-it-*', metric: search, filter_path: '_all.total.search.point_in_time_total'}
+  - match: {_all.total.search.point_in_time_total: 0}
+
+---
+"Prunes a range on a date field with any name":
+  - do:
+      indices.create:
+        index: pruning-evt-a
+        body:
+          settings: {number_of_shards: 1, number_of_replicas: 0, max_result_window: 2}
+          mappings: {properties: {event_time: {type: date}, body: {type: keyword}}}
+  - do:
+      indices.create:
+        index: pruning-evt-b
+        body:
+          settings: {number_of_shards: 1, number_of_replicas: 0, max_result_window: 2}
+          mappings: {properties: {event_time: {type: date}, body: {type: keyword}}}
+  - do:
+      bulk:
+        refresh: true
+        body:
+          - '{"index": {"_index": "pruning-evt-a"}}'
+          - '{"event_time": "2026-01-15T12:00:00Z", "body": "january"}'
+          - '{"index": {"_index": "pruning-evt-b"}}'
+          - '{"event_time": "2026-02-15T12:00:00Z", "body": "february"}'
+  - do:
+      headers: {Content-Type: 'application/json'}
+      ppl:
+        body:
+          query: "source=pruning-evt-* | where event_time >= '2026-02-01 00:00:00' and event_time <= '2026-02-28 23:59:59' | fields body | head 5"
+  - match: {datarows: [["february"]]}
+  - do:
+      delete_all_pits: {}
+  - do:
+      indices.stats: {index: 'pruning-evt-*', metric: search, filter_path: 'indices.*.total.search.point_in_time_total'}
+  - match:
+      indices:
+        pruning-evt-a: {total: {search: {point_in_time_total: 0}}}
+        pruning-evt-b: {total: {search: {point_in_time_total: 1}}}
+
+---
+"Prunes an index that does not map the filtered field":
+  - do:
+      indices.create:
+        index: pruning-field-a
+        body:
+          settings: {number_of_shards: 1, number_of_replicas: 0, max_result_window: 2}
+          mappings: {properties: {legacy: {type: keyword}, body: {type: keyword}}}
+  - do:
+      indices.create:
+        index: pruning-field-b
+        body:
+          settings: {number_of_shards: 1, number_of_replicas: 0, max_result_window: 2}
+          mappings: {properties: {body: {type: keyword}}}
+  - do:
+      bulk:
+        refresh: true
+        body:
+          - '{"index": {"_index": "pruning-field-a"}}'
+          - '{"legacy": "old", "body": "legacy"}'
+          - '{"index": {"_index": "pruning-field-b"}}'
+          - '{"body": "current"}'
+  - do:
+      headers: {Content-Type: 'application/json'}
+      ppl:
+        body:
+          query: "source=pruning-field-* | where legacy = 'old' | fields body | head 5"
+  - match: {datarows: [["legacy"]]}
+  - do:
+      delete_all_pits: {}
+  - do:
+      indices.stats: {index: 'pruning-field-*', metric: search, filter_path: 'indices.*.total.search.point_in_time_total'}
+  - match:
+      indices:
+        pruning-field-a: {total: {search: {point_in_time_total: 1}}}
+        pruning-field-b: {total: {search: {point_in_time_total: 0}}}

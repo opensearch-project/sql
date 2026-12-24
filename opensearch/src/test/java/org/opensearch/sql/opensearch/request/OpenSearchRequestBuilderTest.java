@@ -14,6 +14,7 @@ import static org.opensearch.search.sort.SortOrder.ASC;
 import static org.opensearch.sql.data.type.ExprCoreType.INTEGER;
 import static org.opensearch.sql.data.type.ExprCoreType.STRING;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,7 @@ import org.apache.lucene.search.join.ScoreMode;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.action.search.CreatePitRequest;
 import org.opensearch.action.search.SearchRequest;
@@ -63,6 +65,7 @@ import org.opensearch.sql.opensearch.response.agg.OpenSearchAggregationResponseP
 import org.opensearch.sql.opensearch.response.agg.SinglePercentileParser;
 import org.opensearch.sql.opensearch.response.agg.SingleValueParser;
 import org.opensearch.sql.planner.logical.LogicalNested;
+import org.opensearch.transport.client.node.NodeClient;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
@@ -199,6 +202,82 @@ class OpenSearchRequestBuilderTest {
             TimeValue.timeValueMinutes(1),
             "samplePITId"),
         requestBuilder.build(wildcard, DEFAULT_QUERY_TIMEOUT, client));
+  }
+
+  /** A plain search skips the shards that cannot match on its own, so it is never probed. */
+  @Test
+  void build_plain_request_is_not_pruned() {
+    try (var pruners = whenPruned(new OpenSearchRequest.IndexName("test-a"), false)) {
+      requestBuilder.pushDownLimit(400, 0);
+      assertEquals(
+          OpenSearchQueryRequest.of(
+              "test-*",
+              new SearchSourceBuilder()
+                  .from(0)
+                  .size(400)
+                  .timeout(DEFAULT_QUERY_TIMEOUT)
+                  .query(rangeQuery("@timestamp").gte("now-1d")),
+              exprValueFactory,
+              List.of()),
+          requestBuilder.build(new OpenSearchRequest.IndexName("test-*"), null, client));
+      assertTrue(pruners.constructed().isEmpty());
+    }
+  }
+
+  @Test
+  void build_aggregation_request_is_not_pruned() {
+    try (var pruners = whenPruned(new OpenSearchRequest.IndexName("test-*"), true)) {
+      AggregationBuilder agg = AggregationBuilders.count("c").field("_index");
+      requestBuilder.pushDownAggregation(
+          Pair.of(List.of(agg), new CompositeAggregationParser(new SingleValueParser("c"))));
+      OpenSearchRequest request =
+          requestBuilder.build(new OpenSearchRequest.IndexName("test-*"), null, client);
+      assertEquals(
+          new OpenSearchRequest.IndexName("test-*"),
+          ((OpenSearchQueryRequest) request).getIndexName());
+      assertTrue(pruners.constructed().isEmpty());
+    }
+  }
+
+  @Test
+  void build_PIT_request_opens_the_PIT_on_the_pruned_indices() {
+    when(client.createPit(any(CreatePitRequest.class))).thenReturn("samplePITId");
+    try (var ignored = whenPruned(new OpenSearchRequest.IndexName("test-a"), false)) {
+      requestBuilder.pushDownLimit(600, 0);
+      OpenSearchRequest request =
+          requestBuilder.build(
+              new OpenSearchRequest.IndexName("test-*"), DEFAULT_QUERY_TIMEOUT, client);
+      assertEquals(
+          new OpenSearchRequest.IndexName("test-a"),
+          ((OpenSearchQueryRequest) request).getIndexName());
+      verify(client)
+          .createPit(argThat(pit -> Arrays.equals(new String[] {"test-a"}, pit.indices())));
+    }
+  }
+
+  @Test
+  void build_PIT_request_opens_no_PIT_when_no_index_matches() {
+    try (var ignored = whenPruned(new OpenSearchRequest.IndexName("test-*"), true)) {
+      requestBuilder.pushDownLimit(600, 0);
+      assertEquals(
+          new OpenSearchEmptyRequest(exprValueFactory),
+          requestBuilder.build(
+              new OpenSearchRequest.IndexName("test-*"), DEFAULT_QUERY_TIMEOUT, client));
+      verify(client, never()).createPit(any());
+    }
+  }
+
+  private MockedConstruction<IndexPruner> whenPruned(
+      OpenSearchRequest.IndexName name, boolean matchesNothing) {
+    // Lenient: reads that are never pruned never consult the setting or the client.
+    lenient().when(settings.getSettingValue(Settings.Key.QUERY_PRUNING_ENABLED)).thenReturn(true);
+    lenient().when(client.getNodeClient()).thenReturn(Optional.of(mock(NodeClient.class)));
+    requestBuilder.pushDownFilter(rangeQuery("@timestamp").gte("now-1d"));
+    return mockConstruction(
+        IndexPruner.class,
+        (pruner, context) ->
+            when(pruner.prune(any(), any()))
+                .thenReturn(new IndexPruner.Result(name, matchesNothing)));
   }
 
   @Test

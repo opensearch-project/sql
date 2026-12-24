@@ -77,7 +77,7 @@ public class OpenSearchRequestBuilder {
   @EqualsAndHashCode.Exclude @ToString.Exclude private final Settings settings;
 
   /** Memoized because build() runs once per scan on the calling thread. */
-  @EqualsAndHashCode.Exclude @ToString.Exclude private OpenSearchRequest.IndexName prunedIndexName;
+  @EqualsAndHashCode.Exclude @ToString.Exclude private IndexPruner.Result pruned;
 
   public static class PushDownUnSupportedException extends RuntimeException {
     public PushDownUnSupportedException(String message) {
@@ -139,11 +139,7 @@ public class OpenSearchRequestBuilder {
     if (pageSize == null) {
       if (startFrom + size > maxResultWindow) {
         sourceBuilder.size(maxResultWindow - startFrom);
-        // Search with PIT request
-        OpenSearchRequest.IndexName prunedName = pruneIndexName(indexName, client);
-        String pitId = createPit(prunedName, cursorKeepAlive, client);
-        return OpenSearchQueryRequest.pitOf(
-            prunedName, sourceBuilder, exprValueFactory, includes, cursorKeepAlive, pitId);
+        return pitRequest(indexName, cursorKeepAlive, client, includes);
       } else {
         sourceBuilder.from(startFrom);
         sourceBuilder.size(size);
@@ -155,33 +151,49 @@ public class OpenSearchRequestBuilder {
         throw new UnsupportedOperationException("Non-zero offset is not supported with pagination");
       }
       sourceBuilder.size(pageSize);
-      // Search with PIT request
-      OpenSearchRequest.IndexName prunedName = pruneIndexName(indexName, client);
-      String pitId = createPit(prunedName, cursorKeepAlive, client);
-      return OpenSearchQueryRequest.pitOf(
-          prunedName, sourceBuilder, exprValueFactory, includes, cursorKeepAlive, pitId);
+      return pitRequest(indexName, cursorKeepAlive, client, includes);
     }
   }
 
-  private OpenSearchRequest.IndexName pruneIndexName(
-      OpenSearchRequest.IndexName indexName, OpenSearchClient client) {
+  /**
+   * A PIT search of the indices that can match, or no search at all when none can. Only PIT reads
+   * are pruned here: PIT creation opens a context on every shard it names, while a plain search
+   * skips the shards that cannot match on its own.
+   */
+  private OpenSearchRequest pitRequest(
+      OpenSearchRequest.IndexName indexName,
+      TimeValue cursorKeepAlive,
+      OpenSearchClient client,
+      List<String> includes) {
+    IndexPruner.Result result = prune(indexName, client);
+    if (result.matchesNothing()) {
+      return new OpenSearchEmptyRequest(exprValueFactory);
+    }
+    String pitId = createPit(result.indexName(), cursorKeepAlive, client);
+    return OpenSearchQueryRequest.pitOf(
+        result.indexName(), sourceBuilder, exprValueFactory, includes, cursorKeepAlive, pitId);
+  }
+
+  private IndexPruner.Result prune(OpenSearchRequest.IndexName indexName, OpenSearchClient client) {
     if (!Boolean.TRUE.equals(settings.getSettingValue(Settings.Key.QUERY_PRUNING_ENABLED))) {
-      return indexName;
+      return IndexPruner.Result.unchanged(indexName);
     }
 
-    if (prunedIndexName == null) {
+    if (pruned == null) {
       // Only the node client can issue the pruning probes, so the REST client never prunes.
-      prunedIndexName =
+      pruned =
           client
               .getNodeClient()
               .map(
                   nodeClient -> new IndexPruner(nodeClient).prune(indexName, sourceBuilder.query()))
-              .orElse(indexName);
+              .orElse(IndexPruner.Result.unchanged(indexName));
       log.info(
-          "Index expression has {} names after pruning", prunedIndexName.getIndexNames().length);
-      log.debug("Pruned index expression from {} to {}", indexName, prunedIndexName);
+          "Index expression has {} names after pruning, matches nothing: {}",
+          pruned.indexName().getIndexNames().length,
+          pruned.matchesNothing());
+      log.debug("Pruned index expression from {} to {}", indexName, pruned.indexName());
     }
-    return prunedIndexName;
+    return pruned;
   }
 
   private String createPit(
