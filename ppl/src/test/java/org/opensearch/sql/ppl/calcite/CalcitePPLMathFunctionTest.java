@@ -5,6 +5,10 @@
 
 package org.opensearch.sql.ppl.calcite;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+
+import java.util.List;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.test.CalciteAssert;
 import org.junit.Test;
@@ -340,5 +344,29 @@ public class CalcitePPLMathFunctionTest extends CalcitePPLAbstractTest {
     withPPLQuery("source=EMP | eval TAN = tan(0) | fields TAN")
         .expectLogical("LogicalProject(TAN=[TAN(0)])\n  LogicalTableScan(table=[[scott, EMP]])\n")
         .expectSparkSQL("SELECT TAN(0) `TAN`\nFROM `scott`.`EMP`");
+  }
+
+  @Test
+  public void testFloorAndCeilOfNonNumericStringLiteralReturnNull() {
+    for (String call :
+        List.of(
+            "floor('x')",
+            "ceil('x')",
+            "ceiling('x')",
+            "floor('')",
+            "floor(cast('x' as float))",
+            "floor(cast('x' as long))",
+            "floor(if(EMPNO > 0, 'x', 'y'))")) {
+      assertNull(
+          call, runScalarWithProductionRunner("source=EMP | eval x = " + call + " | fields x"));
+    }
+  }
+
+  @Test
+  public void testFloorAndCeilOfNumericStringLiteral() {
+    assertEquals(
+        1.0, runScalarWithProductionRunner("source=EMP | eval x = floor(' 1.5 ') | fields x"));
+    assertEquals(
+        1000.0, runScalarWithProductionRunner("source=EMP | eval x = ceil('999.5') | fields x"));
   }
 }
