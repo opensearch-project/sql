@@ -6,6 +6,7 @@
 package org.opensearch.sql.expression.parse;
 
 import com.google.common.collect.ImmutableList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +14,8 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
 
@@ -40,15 +43,31 @@ public class RegexCommonUtils {
   public static final long DEFAULT_MATCH_LIMIT = 100_000L;
 
   /**
-   * Query-error message used when a per-document regex or expression recurses deeply enough to
-   * overflow the stack. Shared by the Calcite and v2 script boundaries and the coordinator error
-   * handler so the wording cannot drift between them. The {@link StackOverflowError} is logged, not
-   * chained as the cause: error reporting and the concurrent search phase surface a chained cause
-   * in place of this message.
+   * Query-error message used when a query overflows the stack while it is planned or evaluated, for
+   * example a per-document regex that recurses on a long input. Shared by the Calcite and v2 script
+   * boundaries and the coordinator error handlers so the wording cannot drift between them. The
+   * {@link StackOverflowError} is logged, not chained as the cause: error reporting and the
+   * concurrent search phase surface a chained cause in place of this message.
    */
   public static final String RECURSION_ABORTED_MESSAGE =
-      "Expression evaluation recursed too deeply and was aborted; simplify the regular expression"
-          + " or reduce the nesting or length of the input.";
+      "Query recursed too deeply and was aborted; simplify the regular expression or reduce the"
+          + " nesting or length of the input.";
+
+  static final int LOGGED_STACK_FRAMES = 10;
+
+  /**
+   * Logs a query aborted by a {@link StackOverflowError} with the top stack frames, which show
+   * where it overflowed, and returns the client error carrying {@link #RECURSION_ABORTED_MESSAGE}.
+   */
+  public static IllegalArgumentException recursionAborted(Logger log, StackOverflowError e) {
+    log.warn(
+        "Aborted a query that overflowed the stack (StackOverflowError); top frames:\n{}",
+        Arrays.stream(e.getStackTrace())
+            .limit(LOGGED_STACK_FRAMES)
+            .map(frame -> "\tat " + frame)
+            .collect(Collectors.joining("\n")));
+    return new IllegalArgumentException(RECURSION_ABORTED_MESSAGE);
+  }
 
   // Node-scoped value, pushed in by the OpenSearch settings layer on register and on dynamic
   // change. volatile so updates are visible to matching threads.

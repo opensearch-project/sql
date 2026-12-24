@@ -66,10 +66,8 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
 
   /** Same mapping as {@code QueryService#propagateCalciteError}. */
   static Exception asException(Throwable t) {
-    if (t instanceof StackOverflowError) {
-      LOG.warn(
-          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
-      return new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE);
+    if (t instanceof StackOverflowError sof) {
+      return RegexCommonUtils.recursionAborted(LOG, sof);
     }
     if (t instanceof Exception e) {
       return e;

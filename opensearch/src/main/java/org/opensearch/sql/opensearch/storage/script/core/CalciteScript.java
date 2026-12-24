@@ -53,9 +53,7 @@ public class CalciteScript {
     } catch (StackOverflowError e) {
       // Convert the Error to a query error so a per-document regex/expression that recurses too
       // deeply does not reach the uncaught handler and halt the node.
-      LOG.warn(
-          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
-      throw new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE);
+      throw RegexCommonUtils.recursionAborted(LOG, e);
     }
   }
 }

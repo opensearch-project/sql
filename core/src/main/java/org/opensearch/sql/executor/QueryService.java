@@ -119,11 +119,9 @@ public class QueryService {
 
   /** Helper: depending on the type of error, either re-raise or propagate to the listener. */
   void propagateCalciteError(Throwable t, ResponseListener<?> listener) throws VirtualMachineError {
-    if (t instanceof StackOverflowError) {
+    if (t instanceof StackOverflowError sof) {
       // A stack overflow leaves the heap intact, so unlike OOM it is a recoverable query error.
-      log.warn(
-          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
-      listener.onFailure(new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE));
+      listener.onFailure(RegexCommonUtils.recursionAborted(log, sof));
       return;
     }
     if (t instanceof VirtualMachineError) {
@@ -593,9 +591,7 @@ public class QueryService {
                               : SysLimit.fromSettings(settings).querySizeLimit()),
                       listener));
     } catch (StackOverflowError e) {
-      log.warn(
-          "Aborted a query whose expression evaluation overflowed the stack (StackOverflowError).");
-      listener.onFailure(new IllegalArgumentException(RegexCommonUtils.RECURSION_ABORTED_MESSAGE));
+      listener.onFailure(RegexCommonUtils.recursionAborted(log, e));
     } catch (Exception e) {
       listener.onFailure(e);
     }
