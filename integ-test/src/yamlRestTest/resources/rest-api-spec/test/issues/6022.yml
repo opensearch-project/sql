@@ -1,0 +1,54 @@
+# Issue #6022: floor and ceil of a string constant that is not a number failed with a
+# NumberFormatException, while the other numeric functions return null for it.
+
+setup:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled : true
+  - do:
+      indices.create:
+        index: issue6022
+        body:
+          settings:
+            number_of_shards: 1
+            number_of_replicas: 0
+          mappings:
+            properties:
+              s:
+                type: keyword
+  - do:
+      bulk:
+        index: issue6022
+        refresh: true
+        body:
+          - '{"index": {}}'
+          - '{"s": "abc"}'
+
+---
+teardown:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled : null
+  - do:
+      indices.delete:
+        index: issue6022
+        ignore_unavailable: true
+
+---
+"Floor and ceil of a non-numeric string constant":
+  - skip:
+      features:
+        - headers
+  - do:
+      headers:
+        Content-Type: 'application/json'
+      ppl:
+        body:
+          query: source=issue6022 | eval a = abs('x'), b = floor('x'), c = ceil('x'), d = floor(s), e = floor('1.5') | fields a, b, c, d, e
+
+  - match: { "schema": [ { "name": "a", "type": "double" }, { "name": "b", "type": "double" }, { "name": "c", "type": "double" }, { "name": "d", "type": "double" }, { "name": "e", "type": "double" } ] }
+  - match: { "datarows": [ [ null, null, null, null, 1.0 ] ] }
