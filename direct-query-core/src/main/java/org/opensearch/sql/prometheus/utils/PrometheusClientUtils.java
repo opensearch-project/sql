@@ -54,6 +54,9 @@ public class PrometheusClientUtils {
     OkHttpClient.Builder okHttpClient = new OkHttpClient.Builder();
     okHttpClient.callTimeout(1, TimeUnit.MINUTES);
     okHttpClient.connectTimeout(30, TimeUnit.SECONDS);
+    // Prometheus sends nothing until it has evaluated the query, so OkHttp's default 10 s read
+    // timeout would fail slow queries long before the 1 minute call timeout above.
+    okHttpClient.readTimeout(1, TimeUnit.MINUTES);
     okHttpClient.followRedirects(false);
     okHttpClient.addInterceptor(
         new URIValidatorInterceptor(
