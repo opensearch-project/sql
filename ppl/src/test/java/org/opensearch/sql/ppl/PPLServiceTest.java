@@ -8,10 +8,14 @@ package org.opensearch.sql.ppl;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.antlr.v4.runtime.tree.ParseTree;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -19,6 +23,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.opensearch.sql.ast.statement.Statement;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.executor.AnalyzeResponse;
@@ -300,5 +305,49 @@ public class PPLServiceTest {
         new PPLQueryRequest("search", null, QUERY),
         getQueryListener(true),
         getExplainListener(false));
+  }
+
+  @Test
+  public void testStackOverflowWhileBuildingAstFailsTheQuery() {
+    ParseTree cst = mock(ParseTree.class);
+    when(cst.accept(any())).thenThrow(new StackOverflowError());
+
+    assertRecursionAborted(cst);
+  }
+
+  @Test
+  public void testStackOverflowWhileAnonymizingFailsTheQuery() {
+    Statement statement = mock(Statement.class);
+    when(statement.accept(any(), any())).thenThrow(new StackOverflowError());
+    ParseTree cst = mock(ParseTree.class);
+    when(cst.accept(any())).thenReturn(statement);
+
+    assertRecursionAborted(cst);
+  }
+
+  private void assertRecursionAborted(ParseTree cst) {
+    PPLSyntaxParser parser = mock(PPLSyntaxParser.class);
+    when(parser.parse(any())).thenReturn(cst);
+    PPLService service =
+        new PPLService(parser, queryManager, new QueryPlanFactory(queryService), settings);
+    AtomicReference<Exception> failure = new AtomicReference<>();
+
+    service.execute(
+        new PPLQueryRequest("source = t", null, QUERY),
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(QueryResponse response) {
+            Assert.fail();
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            failure.set(e);
+          }
+        },
+        getExplainListener(false));
+
+    Assert.assertTrue(failure.get() instanceof IllegalArgumentException);
+    Assert.assertEquals(RECURSION_ABORTED_MESSAGE, failure.get().getMessage());
   }
 }

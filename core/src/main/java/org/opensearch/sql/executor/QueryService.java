@@ -60,6 +60,7 @@ import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.exception.NonFallbackCalciteException;
 import org.opensearch.sql.executor.analyze.AnalyzeRecommendationBuilder;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.monitor.profile.MetricName;
 import org.opensearch.sql.monitor.profile.ProfileMetric;
 import org.opensearch.sql.monitor.profile.ProfileScope;
@@ -117,8 +118,12 @@ public class QueryService {
   private final CalciteRelNodeVisitor relNodeVisitor = new CalciteRelNodeVisitor(dataSourceService);
 
   /** Helper: depending on the type of error, either re-raise or propagate to the listener. */
-  private void propagateCalciteError(Throwable t, ResponseListener<?> listener)
-      throws VirtualMachineError {
+  void propagateCalciteError(Throwable t, ResponseListener<?> listener) throws VirtualMachineError {
+    if (t instanceof StackOverflowError sof) {
+      // A stack overflow leaves the heap intact, so unlike OOM it is a recoverable query error.
+      listener.onFailure(RegexCommonUtils.recursionAborted(log, sof));
+      return;
+    }
     if (t instanceof VirtualMachineError) {
       // throw and fast fail the VM errors such as OOM (same with v2).
       throw (VirtualMachineError) t;
@@ -585,6 +590,8 @@ public class QueryService {
                               ? null
                               : SysLimit.fromSettings(settings).querySizeLimit()),
                       listener));
+    } catch (StackOverflowError e) {
+      listener.onFailure(RegexCommonUtils.recursionAborted(log, e));
     } catch (Exception e) {
       listener.onFailure(e);
     }

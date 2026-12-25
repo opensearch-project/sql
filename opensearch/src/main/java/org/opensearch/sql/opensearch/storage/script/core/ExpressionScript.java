@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import lombok.EqualsAndHashCode;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.index.fielddata.ScriptDocValues;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.data.type.ExprType;
@@ -25,6 +27,7 @@ import org.opensearch.sql.expression.ExpressionNodeVisitor;
 import org.opensearch.sql.expression.ReferenceExpression;
 import org.opensearch.sql.expression.env.Environment;
 import org.opensearch.sql.expression.parse.ParseExpression;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.opensearch.data.type.OpenSearchDataType;
 import org.opensearch.sql.opensearch.data.type.OpenSearchTextType;
 import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
@@ -35,6 +38,8 @@ import org.opensearch.sql.opensearch.data.value.OpenSearchExprValueFactory;
  */
 @EqualsAndHashCode(callSuper = false)
 public class ExpressionScript {
+
+  private static final Logger LOG = LogManager.getLogger(ExpressionScript.class);
 
   /** Expression to execute. */
   private final Expression expression;
@@ -63,8 +68,13 @@ public class ExpressionScript {
       Supplier<Map<String, ScriptDocValues<?>>> docProvider,
       BiFunction<Expression, Environment<Expression, ExprValue>, ExprValue> evaluator) {
     Environment<Expression, ExprValue> valueEnv = buildValueEnv(fields, valueFactory, docProvider);
-    ExprValue result = evaluator.apply(expression, valueEnv);
-    return result;
+    try {
+      return evaluator.apply(expression, valueEnv);
+    } catch (StackOverflowError e) {
+      // Convert the Error to a query error so a per-document regex/expression that recurses too
+      // deeply does not reach the uncaught handler and halt the node.
+      throw RegexCommonUtils.recursionAborted(LOG, e);
+    }
   }
 
   public static Set<ReferenceExpression> extractFields(Expression expr) {

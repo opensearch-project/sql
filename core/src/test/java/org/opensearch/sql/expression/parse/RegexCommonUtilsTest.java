@@ -6,12 +6,17 @@
 package org.opensearch.sql.expression.parse;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.opensearch.sql.common.error.ErrorReport;
 
 public class RegexCommonUtilsTest {
@@ -416,5 +421,27 @@ public class RegexCommonUtilsTest {
     } finally {
       RegexCommonUtils.setMatchLimit(original);
     }
+  }
+
+  @Test
+  public void testRecursionAbortedLogsOnlyTopFrames() {
+    Logger log = mock(Logger.class);
+    StackTraceElement[] stack = new StackTraceElement[25];
+    for (int i = 0; i < stack.length; i++) {
+      stack[i] = new StackTraceElement("Deep", "frame" + i, "Deep.java", i);
+    }
+    StackOverflowError overflow = new StackOverflowError();
+    overflow.setStackTrace(stack);
+
+    IllegalArgumentException error = RegexCommonUtils.recursionAborted(log, overflow);
+
+    assertEquals(RegexCommonUtils.RECURSION_ABORTED_MESSAGE, error.getMessage());
+    assertNull(error.getCause());
+    ArgumentCaptor<Object> frames = ArgumentCaptor.forClass(Object.class);
+    verify(log).warn(anyString(), frames.capture());
+    String[] lines = ((String) frames.getValue()).split("\n");
+    assertEquals(RegexCommonUtils.LOGGED_STACK_FRAMES, lines.length);
+    assertEquals("\tat Deep.frame0(Deep.java:0)", lines[0]);
+    assertEquals("\tat Deep.frame9(Deep.java:9)", lines[9]);
   }
 }

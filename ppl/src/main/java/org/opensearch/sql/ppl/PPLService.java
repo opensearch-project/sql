@@ -25,6 +25,7 @@ import org.opensearch.sql.executor.QueryManager;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.executor.execution.AbstractPlan;
 import org.opensearch.sql.executor.execution.QueryPlanFactory;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.monitor.profile.ProfileScope;
 import org.opensearch.sql.ppl.antlr.PPLSyntaxParser;
 import org.opensearch.sql.ppl.domain.PPLQueryRequest;
@@ -197,6 +198,11 @@ public class PPLService {
       } catch (RuntimeException e) {
         preparePhase.setError(e);
         throw e;
+      } catch (StackOverflowError e) {
+        // Left uncaught on the transport thread, a stack overflow would exit the node.
+        IllegalArgumentException failure = RegexCommonUtils.recursionAborted(log, e);
+        preparePhase.setError(failure);
+        throw failure;
       }
     }
     log.info("[{}] Incoming request {}", QueryContext.getRequestId(), anonymized);

@@ -9,8 +9,11 @@ import java.util.Map;
 import lombok.EqualsAndHashCode;
 import org.apache.calcite.DataContext;
 import org.apache.calcite.linq4j.function.Function1;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.index.fielddata.ScriptDocValues;
 import org.opensearch.search.lookup.SourceLookup;
+import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.opensearch.storage.script.CalciteScriptEngine.ScriptDataContext;
 
 /**
@@ -19,6 +22,8 @@ import org.opensearch.sql.opensearch.storage.script.CalciteScriptEngine.ScriptDa
  */
 @EqualsAndHashCode(callSuper = false)
 public class CalciteScript {
+
+  private static final Logger LOG = LogManager.getLogger(CalciteScript.class);
 
   /** Function to execute. */
   private final Function1<DataContext, Object[]> function;
@@ -42,7 +47,13 @@ public class CalciteScript {
       Map<String, ScriptDocValues<?>> docProvider,
       SourceLookup sourceLookup,
       Map<String, Integer> parametersToIndex) {
-    return function.apply(
-        new ScriptDataContext(docProvider, sourceLookup, params, parametersToIndex));
+    try {
+      return function.apply(
+          new ScriptDataContext(docProvider, sourceLookup, params, parametersToIndex));
+    } catch (StackOverflowError e) {
+      // Convert the Error to a query error so a per-document regex/expression that recurses too
+      // deeply does not reach the uncaught handler and halt the node.
+      throw RegexCommonUtils.recursionAborted(LOG, e);
+    }
   }
 }

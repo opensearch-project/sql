@@ -8,6 +8,7 @@ package org.opensearch.sql.api.parser;
 import static java.util.Collections.emptyList;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.opensearch.sql.ast.dsl.AstDSL.agg;
 import static org.opensearch.sql.ast.dsl.AstDSL.aggregate;
 import static org.opensearch.sql.ast.dsl.AstDSL.alias;
@@ -24,7 +25,9 @@ import static org.opensearch.sql.ast.dsl.AstDSL.let;
 import static org.opensearch.sql.ast.dsl.AstDSL.project;
 import static org.opensearch.sql.ast.dsl.AstDSL.qualifiedName;
 import static org.opensearch.sql.ast.dsl.AstDSL.relation;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.opensearch.sql.api.UnifiedQueryContext;
 import org.opensearch.sql.api.UnifiedQueryTestBase;
@@ -120,6 +123,37 @@ public class UnifiedQueryParserTest extends UnifiedQueryTestBase {
           IllegalArgumentException.class,
           () -> sql.getParser().parse("SELECT * FROM catalog.employees WHERE " + orChain(30)));
     }
+  }
+
+  @Test
+  public void stackOverflowWhileBuildingAstShouldBeRejected() throws Exception {
+    String key = Settings.Key.MAX_EXPRESSION_DEPTH.getKeyValue();
+    String query = "source = catalog.employees | where age" + " + age".repeat(19999) + " > 0";
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    try (UnifiedQueryContext ppl =
+        UnifiedQueryContext.builder()
+            .language(QueryType.PPL)
+            .catalog(DEFAULT_CATALOG, testSchema)
+            .setting(key, 0)
+            .build()) {
+      // The default node thread stack size; this chain is far deeper than it can hold.
+      Thread parsing =
+          new Thread(
+              null,
+              () -> {
+                try {
+                  ppl.getParser().parse(query);
+                } catch (Throwable t) {
+                  thrown.set(t);
+                }
+              },
+              "ast-build",
+              1024 * 1024);
+      parsing.start();
+      parsing.join();
+    }
+    assertTrue(String.valueOf(thrown.get()), thrown.get() instanceof IllegalArgumentException);
+    assertEquals(RECURSION_ABORTED_MESSAGE, thrown.get().getMessage());
   }
 
   private String orChain(int terms) {

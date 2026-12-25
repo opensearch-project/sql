@@ -5,16 +5,22 @@
 
 package org.opensearch.sql.executor;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.opensearch.sql.expression.parse.RegexCommonUtils.RECURSION_ABORTED_MESSAGE;
 
 import java.util.Collections;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -89,6 +95,82 @@ class QueryServiceTest {
   @Test
   public void analyzeExceptionShouldBeCached() {
     queryService().analyzeFail().handledByOnFailure();
+  }
+
+  @Test
+  public void stackOverflowErrorIsPropagatedAsClientError() {
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    AtomicReference<Exception> captured = new AtomicReference<>();
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected onFailure to be called");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            captured.set(e);
+          }
+        };
+
+    service.propagateCalciteError(new StackOverflowError("deep recursion"), listener);
+
+    assertTrue(captured.get() instanceof IllegalArgumentException);
+    assertNull(captured.get().getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, captured.get().getMessage());
+  }
+
+  @Test
+  public void outOfMemoryErrorIsRethrownAsFatal() {
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected the VM error to be re-thrown");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            fail("A VM error other than stack overflow must not be routed to onFailure");
+          }
+        };
+    OutOfMemoryError oom = new OutOfMemoryError("heap");
+
+    OutOfMemoryError thrown =
+        assertThrows(OutOfMemoryError.class, () -> service.propagateCalciteError(oom, listener));
+    assertSame(oom, thrown);
+  }
+
+  @Test
+  public void executePlanStackOverflowIsPropagatedAsClientError() {
+    lenient().when(planner.plan(any())).thenReturn(plan);
+    lenient().when(settings.getSettingValue(Key.QUERY_SIZE_LIMIT)).thenReturn(200);
+    lenient().when(settings.getSettingValue(Key.QUERY_BUCKET_SIZE)).thenReturn(1000);
+    doThrow(new StackOverflowError("deep recursion"))
+        .when(executionEngine)
+        .execute(any(PhysicalPlan.class), any(), any());
+    QueryService service = new QueryService(analyzer, executionEngine, planner, null, settings);
+    AtomicReference<Exception> captured = new AtomicReference<>();
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        new ResponseListener<>() {
+          @Override
+          public void onResponse(ExecutionEngine.QueryResponse response) {
+            fail("Expected onFailure to be called");
+          }
+
+          @Override
+          public void onFailure(Exception e) {
+            captured.set(e);
+          }
+        };
+
+    service.executePlan(logicalPlan, PlanContext.emptyPlanContext(), listener);
+
+    assertTrue(captured.get() instanceof IllegalArgumentException);
+    assertNull(captured.get().getCause());
+    assertEquals(RECURSION_ABORTED_MESSAGE, captured.get().getMessage());
   }
 
   @Test
