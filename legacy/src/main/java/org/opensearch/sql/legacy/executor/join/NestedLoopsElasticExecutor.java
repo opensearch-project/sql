@@ -96,7 +96,7 @@ public class NestedLoopsElasticExecutor extends ElasticJoinExecutor {
                 multiSearchRequest);
         currentHitsIndex += multiSearchSize;
         finishedMultiSearches =
-            currentHitsIndex >= hits.length - 1 || currentCombinedResults >= totalLimit;
+            currentHitsIndex >= hits.length || currentCombinedResults >= totalLimit;
       }
 
       if (hits.length < MAX_RESULTS_ON_ONE_FETCH) {

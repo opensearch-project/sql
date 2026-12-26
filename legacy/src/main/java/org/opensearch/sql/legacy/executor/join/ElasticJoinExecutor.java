@@ -287,10 +287,15 @@ public abstract class ElasticJoinExecutor extends ElasticHitsExecutor {
   }
 
   public String[] getIndices(JoinRequestBuilder joinRequestBuilder) {
-    return Stream.concat(
-            Stream.of(joinRequestBuilder.getFirstTable().getOriginalSelect().getIndexArr()),
-            Stream.of(joinRequestBuilder.getSecondTable().getOriginalSelect().getIndexArr()))
-        .distinct()
-        .toArray(String[]::new);
+    Stream<String> indices =
+        Stream.of(joinRequestBuilder.getFirstTable().getOriginalSelect().getIndexArr());
+    // Nested loops page through the first table using the PIT and query the second separately.
+    if (!(joinRequestBuilder instanceof NestedLoopsElasticRequestBuilder)) {
+      indices =
+          Stream.concat(
+              indices,
+              Stream.of(joinRequestBuilder.getSecondTable().getOriginalSelect().getIndexArr()));
+    }
+    return indices.distinct().toArray(String[]::new);
   }
 }
