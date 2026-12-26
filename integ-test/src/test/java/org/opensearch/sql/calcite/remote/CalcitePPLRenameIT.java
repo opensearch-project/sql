@@ -295,6 +295,47 @@ public class CalcitePPLRenameIT extends PPLIntegTestCase {
   }
 
   @Test
+  public void testWildcardRenameWithExistingTargets() throws IOException {
+    // The first target precedes its source, the second follows it, and the third is new.
+    JSONObject result =
+        executeQuery(
+            String.format(
+                "source = %s | fields country, name, state, age, month, year"
+                    + " | rename country as dst_1, name as src_1, age as src_2, month as dst_2,"
+                    + " year as src_3 | rename src_* as dst_*, dst_* as out_*",
+                TEST_INDEX_STATE_COUNTRY));
+    verifySchemaInOrder(
+        result,
+        schema("out_1", "string"),
+        schema("state", "string"),
+        schema("out_2", "int"),
+        schema("out_3", "int"));
+    verifyDataRows(
+        result,
+        rows("Jake", "California", 70, 2023),
+        rows("Hello", "New York", 30, 2023),
+        rows("John", "Ontario", 25, 2023),
+        rows("Jane", "Quebec", 20, 2023));
+  }
+
+  @Test
+  public void testRenameOverwritesTargetCreatedInSameCommand() throws IOException {
+    JSONObject result =
+        executeQuery(
+            String.format(
+                "source = %s | fields name, age, state | rename name as user_value, age as"
+                    + " user_value",
+                TEST_INDEX_STATE_COUNTRY));
+    verifySchemaInOrder(result, schema("user_value", "int"), schema("state", "string"));
+    verifyDataRows(
+        result,
+        rows(70, "California"),
+        rows(30, "New York"),
+        rows(25, "Ontario"),
+        rows(20, "Quebec"));
+  }
+
+  @Test
   public void testRenamingToExistingField() throws IOException {
     JSONObject result =
         executeQuery(String.format("source = %s | rename name as age", TEST_INDEX_STATE_COUNTRY));
