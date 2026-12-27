@@ -14,6 +14,7 @@ import static org.opensearch.sql.util.MatcherUtils.verifyDataRows;
 import java.io.IOException;
 import org.json.JSONObject;
 import org.junit.Test;
+import org.opensearch.client.ResponseException;
 import org.opensearch.sql.util.RequiresCapability;
 
 /**
@@ -56,5 +57,21 @@ public class SqlLegacyEngineSanityIT extends SQLIntegTestCase {
             "SELECT a.firstname FROM %s a WHERE a.firstname IN (SELECT holdersName FROM %s)"
                 .formatted(TEST_INDEX_PEOPLE, TEST_INDEX_DOG));
     verifyDataRows(result, rows("Daenerys"), rows("Hattie"));
+  }
+
+  @Test
+  public void testNestedLoopJoinReportsFailedSearchItem() throws IOException {
+    // The right-hand search cannot parse "Hattie" as a numeric age.
+    String query =
+        ("SELECT /*! USE_NL*/ a.firstname, d.dog_name FROM %s a LEFT JOIN %s d "
+                + "ON a.firstname = d.age WHERE a.account_number = 6")
+            .formatted(TEST_INDEX_PEOPLE, TEST_INDEX_DOG);
+    ResponseException failure =
+        assertThrows(ResponseException.class, () -> executeFetchQuery(query, 0, "jdbc"));
+    assertEquals(400, failure.getResponse().getStatusLine().getStatusCode());
+    JSONObject body = new JSONObject(TestUtils.getResponseBody(failure.getResponse()));
+    assertEquals(400, body.getInt("status"));
+    String details = body.getJSONObject("error").getString("details");
+    assertTrue(details, details.contains("Hattie"));
   }
 }
