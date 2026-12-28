@@ -59,12 +59,12 @@ public class DateTimeFunctionIT extends PPLIntegTestCase {
     TimeZone.setDefault(testTz);
   }
 
-  // "Today" as the query engine sees it. The analytics-engine route resolves now()/curdate()
-  // in UTC, while the v2/Calcite-over-Lucene path uses the JVM default zone (set to systemTz
-  // above). Tests that assert against an engine-supplied current date must use the matching
-  // zone, otherwise they fail by one day whenever the run straddles the UTC/local date boundary.
+  // "Today" as the query engine sees it. Both engines and the analytics-engine route resolve
+  // now()/curdate() in UTC (FunctionProperties), whatever the test JVM's zone, so a test that
+  // asserts against an engine-supplied current date must use the UTC date, or it fails by one day
+  // whenever the run straddles the UTC/local date boundary.
   private LocalDate engineToday() {
-    return isAnalyticsParquetIndicesEnabled() ? LocalDate.now(ZoneOffset.UTC) : LocalDate.now();
+    return LocalDate.now(ZoneOffset.UTC);
   }
 
   @Test

@@ -20,6 +20,7 @@ import static org.opensearch.sql.util.TestUtils.getResponseBody;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -106,7 +107,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
 
     result = executeQuery("select adddate(TIME('07:40:00'), 0)");
     verifySchema(result, schema("adddate(TIME('07:40:00'), 0)", null, "timestamp"));
-    verifyDataRows(result, rows(LocalDate.now() + " 07:40:00"));
+    verifyDataRows(result, rows(LocalDate.now(ZoneOffset.UTC) + " 07:40:00"));
   }
 
   @Test
@@ -131,7 +132,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .plusDays(1)
                 .atTime(LocalTime.of(7, 40))
                 .atZone(systemTz.toZoneId())
@@ -142,7 +143,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .atTime(LocalTime.of(8, 40))
                 .atZone(systemTz.toZoneId())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
@@ -177,7 +178,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .plusDays(1)
                 .atTime(LocalTime.of(7, 40))
                 .atZone(systemTz.toZoneId())
@@ -188,7 +189,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .atTime(LocalTime.of(8, 40))
                 .atZone(systemTz.toZoneId())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
@@ -238,7 +239,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .plusDays(-1)
                 .atTime(LocalTime.of(7, 40))
                 .atZone(systemTz.toZoneId())
@@ -249,7 +250,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .atTime(LocalTime.of(6, 40))
                 .atZone(systemTz.toZoneId())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
@@ -958,7 +959,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
 
     result = executeQuery("select subdate(TIME('07:40:00'), 0)");
     verifySchema(result, schema("subdate(TIME('07:40:00'), 0)", null, "timestamp"));
-    verifyDataRows(result, rows(LocalDate.now() + " 07:40:00"));
+    verifyDataRows(result, rows(LocalDate.now(ZoneOffset.UTC) + " 07:40:00"));
   }
 
   @Test
@@ -989,7 +990,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .plusDays(-1)
                 .atTime(LocalTime.of(7, 40))
                 .atZone(systemTz.toZoneId())
@@ -1000,7 +1001,7 @@ public class DateTimeFunctionIT extends SQLIntegTestCase {
     verifyDataRows(
         result,
         rows(
-            LocalDate.now()
+            LocalDate.now(ZoneOffset.UTC)
                 .atTime(LocalTime.of(6, 40))
                 .atZone(systemTz.toZoneId())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
