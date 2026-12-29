@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.action.search.MultiSearchRequest;
 import org.opensearch.action.search.MultiSearchResponse;
 import org.opensearch.action.search.SearchRequestBuilder;
@@ -145,6 +146,11 @@ public class NestedLoopsElasticExecutor extends ElasticJoinExecutor {
       MultiSearchRequest multiSearchRequest) {
     MultiSearchResponse.Item[] responses =
         new OpenSearchClient(client).multiSearch(multiSearchRequest);
+    // Check the entire batch before LIMIT can hide an item that failed after retries.
+    for (MultiSearchResponse.Item item : responses) {
+      ExceptionsHelper.reThrowIfNotNull(item.getFailure());
+    }
+
     String t1Alias = nestedLoopsRequest.getFirstTable().getAlias();
     String t2Alias = nestedLoopsRequest.getSecondTable().getAlias();
 
@@ -156,11 +162,6 @@ public class NestedLoopsElasticExecutor extends ElasticJoinExecutor {
           nestedLoopsRequest.getFirstTable().getOriginalSelect().isSelectAll());
 
       SearchResponse multiItemResponse = responses[j].getResponse();
-
-      if (multiItemResponse == null) {
-        continue;
-      }
-
       updateMetaSearchResults(multiItemResponse);
 
       // todo: if responseForHit.getHits.length < responseForHit.getTotalHits(). need to fetch more!
