@@ -2,24 +2,18 @@ name: Label Stalled PRs
 on:
   schedule:
     - cron: '15 15 * * *' # Run every day at 15:15 UTC / 7:15 PST / 8:15 PDT
+  workflow_dispatch:
 permissions:
+  actions: write # lets actions/stale delete its _state cache between runs
   pull-requests: write
 jobs:
   stale:
     if: github.repository == 'opensearch-project/sql'
     runs-on: ubuntu-latest
     steps:
-      - name: GitHub App token
-        id: github_app_token
-        uses: tibdex/github-app-token@3beb63f4bd073e61482598c45c71c1019b59b73a # v2.1.0
-        with:
-          app_id: ${{ secrets.APP_ID }}
-          private_key: ${{ secrets.APP_PRIVATE_KEY }}
-          installation_id: 22958780
       - name: Stale PRs
         uses: actions/stale@5bef64f19d7facfb25b37b414482c7164d639639 # v9
         with:
-          repo-token: ${{ steps.github_app_token.outputs.token }}
           stale-pr-label: 'stalled'
           stale-pr-message: 'This PR is stalled because it has been open for 2 weeks with no activity.'
           days-before-pr-stale: 14
