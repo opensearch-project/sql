@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -3703,7 +3704,7 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     boolean extraColTotalField = false;
     RexNode sumExpression = null;
     List<AggCall> aggCalls = new ArrayList<>();
-    List<String> fieldNameToSum = new ArrayList<>();
+    Set<String> fieldNameToSum = new HashSet<>();
     RelNode originalData = context.relBuilder.peek();
     List<String> fieldNames = originalData.getRowType().getFieldNames();
     boolean foundLabelField = false;
@@ -3713,16 +3714,22 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
 
     // If no specific fields specified, use all numeric fields
     if (fieldsToAggregate.isEmpty()) {
-      fieldsToAggregate = getAllNumericFields(originalData, context);
+      fieldsToAggregate = getAllNumericFields(originalData);
     }
     List<RexNode> orginalDataProjectedFields = new ArrayList<>();
     List<RexNode> fieldsToSum = new ArrayList<>();
     java.util.List<org.apache.calcite.rel.type.RelDataTypeField> fieldList =
         originalData.getRowType().getFieldList();
+    Map<String, Integer> fieldIndex = buildFieldIndex(fieldNames);
+    Set<String> namesToAggregate =
+        fieldsToAggregate.stream()
+            .map(field -> field.getField().toString())
+            .collect(Collectors.toSet());
     for (RelDataTypeField fieldDataType : fieldList) {
-      RexNode fieldRef = context.relBuilder.field(fieldDataType.getName());
+      RexNode fieldRef = context.relBuilder.field(fieldIndex.get(fieldDataType.getName()));
       boolean columnAddedToNewProject = false;
-      if (shouldAggregateField(fieldDataType.getName(), fieldsToAggregate)) {
+      // Aggregate all fields when none specified
+      if (namesToAggregate.isEmpty() || namesToAggregate.contains(fieldDataType.getName())) {
 
         if (isNumericField(fieldRef, context)) {
           fieldsToSum.add(fieldRef);
@@ -3788,13 +3795,16 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
           aggCalls);
       // 3. Build the totals row with proper field order and labels
       List<RexNode> selectList = new ArrayList<>();
+      Map<String, Integer> totalsIndex =
+          buildFieldIndex(context.relBuilder.peek().getRowType().getFieldNames());
 
       fieldList = originalData.getRowType().getFieldList();
       for (RelDataTypeField fieldDataType : fieldList) {
         if (fieldNameToSum.contains(fieldDataType.getName())) {
           selectList.add(
               context.relBuilder.alias(
-                  context.relBuilder.field(fieldDataType.getName()), fieldDataType.getName()));
+                  context.relBuilder.field(totalsIndex.get(fieldDataType.getName())),
+                  fieldDataType.getName()));
 
         } else if (fieldDataType.getName().equals(labelField)
             && (extraColTotalField
@@ -3898,25 +3908,21 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     return defaultValue;
   }
 
-  /** Get all numeric fields from the RelNode */
-  private List<Field> getAllNumericFields(RelNode relNode, CalcitePlanContext context) {
+  /**
+   * Get all numeric fields from the RelNode. When names differ only in case, the type of the first
+   * one decides for all of them.
+   */
+  private List<Field> getAllNumericFields(RelNode relNode) {
+    Map<String, RelDataTypeField> firstFields = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     List<Field> numericFields = new ArrayList<>();
-    for (String fieldName : relNode.getRowType().getFieldNames()) {
-      if (isNumericFieldName(fieldName, relNode)) {
+    for (RelDataTypeField field : relNode.getRowType().getFieldList()) {
+      RelDataTypeField first = firstFields.computeIfAbsent(field.getName(), name -> field);
+      if (first.getType().getSqlTypeName().getFamily() == SqlTypeFamily.NUMERIC) {
         numericFields.add(
-            new Field(new org.opensearch.sql.ast.expression.QualifiedName(fieldName)));
+            new Field(new org.opensearch.sql.ast.expression.QualifiedName(field.getName())));
       }
     }
     return numericFields;
-  }
-
-  /** Check if a field should be aggregated based on the field list */
-  private boolean shouldAggregateField(String fieldName, List<Field> fieldsToAggregate) {
-    if (fieldsToAggregate.isEmpty()) {
-      return true; // Aggregate all fields when none specified
-    }
-    return fieldsToAggregate.stream()
-        .anyMatch(field -> field.getField().toString().equals(fieldName));
   }
 
   /** Check if a RexNode represents a numeric field */
@@ -3947,16 +3953,6 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         .location("while checking the field type for " + command)
         .context("command", command)
         .context("field", fieldName);
-  }
-
-  /** Check if a field name represents a numeric field in the RelNode */
-  private boolean isNumericFieldName(String fieldName, RelNode relNode) {
-    try {
-      RelDataTypeField field = relNode.getRowType().getField(fieldName, false, false);
-      return field != null && field.getType().getSqlTypeName().getFamily() == SqlTypeFamily.NUMERIC;
-    } catch (Exception e) {
-      return false;
-    }
   }
 
   @Override

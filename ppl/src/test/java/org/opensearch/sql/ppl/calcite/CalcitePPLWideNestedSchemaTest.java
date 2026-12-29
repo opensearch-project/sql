@@ -85,6 +85,24 @@ public class CalcitePPLWideNestedSchemaTest extends CalcitePPLAbstractTest {
   }
 
   /**
+   * Without a field list, {@code addtotals} and {@code addcoltotals} look for the numeric columns.
+   * A name lookup for each column was O(columns^2).
+   */
+  @Test(timeout = 10_000)
+  public void testWideAddTotalsIsLinear() {
+    RelNode root = getRelNode("source=WIDE | addtotals");
+    assertEquals(
+        List.of("ID", "ATTRS", "LONE.X", "NAME", "Total"), root.getRowType().getFieldNames());
+  }
+
+  /** Same as {@link #testWideAddTotalsIsLinear}, for the totals row. */
+  @Test(timeout = 10_000)
+  public void testWideAddColTotalsIsLinear() {
+    RelNode root = getRelNode("source=WIDE | addcoltotals");
+    assertEquals(List.of("ID", "ATTRS", "LONE.X", "NAME"), root.getRowType().getFieldNames());
+  }
+
+  /**
    * {@code fields ID, *} mixes an explicit field with {@code *}, so it expands through the
    * AllFields branch of {@code expandProjectFields} rather than the single-AllFields fast path. ID
    * is already first, so the expansion is an identity projection Calcite elides to the bare scan —
