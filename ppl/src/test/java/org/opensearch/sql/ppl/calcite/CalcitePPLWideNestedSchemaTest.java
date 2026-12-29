@@ -111,6 +111,23 @@ public class CalcitePPLWideNestedSchemaTest extends CalcitePPLAbstractTest {
   }
 
   /**
+   * The subsearch of {@code appendcol} reads the same index, so both sides have every column.
+   * Finding the shared columns by scanning a list was O(columns^2).
+   */
+  @Test(timeout = 10_000)
+  public void testWideAppendColIsLinear() {
+    RelNode root = getRelNode("source=WIDE | appendcol [ eval z = 1 ]");
+    assertEquals(List.of("ID", "ATTRS", "LONE.X", "NAME", "z"), root.getRowType().getFieldNames());
+  }
+
+  /** Same as {@link #testWideAppendColIsLinear}, for the branch that overrides shared columns. */
+  @Test(timeout = 10_000)
+  public void testWideAppendColOverrideIsLinear() {
+    RelNode root = getRelNode("source=WIDE | appendcol override=true [ eval z = 1 ]");
+    assertEquals(List.of("ID", "ATTRS", "LONE.X", "NAME", "z"), root.getRowType().getFieldNames());
+  }
+
+  /**
    * Columns: ID, ATTRS (struct), ATTRS.SUB (struct), LONE.X (no LONE parent), ATTRS.SUB.X, then
    * {@code subfields} flattened ATTRS.F* leaves, then NAME.
    */
