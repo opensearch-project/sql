@@ -22,3 +22,70 @@ jobs:
           days-before-issue-close: -1
           exempt-draft-pr: true
           exempt-pr-labels: 'no-stall'
+
+  # Opens a tracking issue when the stale job fails, and closes it on the next successful run,
+  # so a broken workflow shows up in triage instead of failing silently.
+  report:
+    needs: stale
+    if: always() && github.repository == 'opensearch-project/sql'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or close the failure issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          STALE_RESULT: ${{ needs.stale.result }}
+        with:
+          script: |
+            const title = 'Label Stalled PRs workflow is failing';
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const result = process.env.STALE_RESULT;
+
+            const openIssues = (await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              creator: 'github-actions[bot]',
+              per_page: 100,
+            })).filter(issue => !issue.pull_request && issue.title === title);
+
+            if (result === 'failure') {
+              if (openIssues.length > 0) {
+                core.info(`Failure is already tracked in #${openIssues[0].number}`);
+                return;
+              }
+              const { data: issue } = await github.rest.issues.create({
+                owner,
+                repo,
+                title,
+                labels: ['untriaged', 'infrastructure'],
+                body: [
+                  `The scheduled \`Label Stalled PRs\` workflow (\`.github/workflows/stalled.yml\`) failed: ${runUrl}`,
+                  '',
+                  'While it fails, inactive PRs are not labeled `stalled`.',
+                  'This issue is closed automatically by the next successful run.',
+                ].join('\n'),
+              });
+              core.info(`Opened #${issue.number}`);
+            } else if (result === 'success') {
+              for (const issue of openIssues) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `The workflow succeeded again: ${runUrl}`,
+                });
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: 'completed',
+                });
+                core.info(`Closed #${issue.number}`);
+              }
+            } else {
+              core.info(`Stale job result is "${result}"; nothing to report`);
+            }
