@@ -2138,4 +2138,22 @@ public class AstBuilderTest extends AstPlanningTestBase {
     assertEquals("30s", spec.getTimeout());
     assertEquals("indices", spec.getArgs().get("level"));
   }
+
+  @Test
+  public void testLookupFieldNamesWithBackticksInParts() {
+    // https://github.com/opensearch-project/sql/issues/4516
+    org.opensearch.sql.ast.tree.Lookup lookup =
+        (org.opensearch.sql.ast.tree.Lookup)
+            plan(
+                "source=t | lookup d `id` AS `a`.`b c` append `info`.`Brand Name`,"
+                    + " info.`Price USD` AS `p`.q, `info.Product Name`, plain.name");
+    assertEquals(java.util.Map.of("id", "a.b c"), lookup.getMappingAliasMap());
+    assertEquals(
+        java.util.Map.of(
+            "info.Brand Name", "info.Brand Name",
+            "info.Price USD", "p.q",
+            "info.Product Name", "info.Product Name",
+            "plain.name", "plain.name"),
+        lookup.getOutputAliasMap());
+  }
 }

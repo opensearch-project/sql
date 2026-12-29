@@ -1277,10 +1277,19 @@ public class AstBuilder extends OpenSearchPPLParserBaseVisitor<UnresolvedPlan> {
     return lookupPairContext.stream()
         .collect(
             Collectors.toMap(
-                pair -> pair.inputField.getText(),
-                pair -> pair.AS() != null ? pair.outputField.getText() : pair.inputField.getText(),
+                pair -> lookupFieldName(pair.inputField),
+                pair -> lookupFieldName(pair.AS() != null ? pair.outputField : pair.inputField),
                 (x, y) -> y,
                 LinkedHashMap::new));
+  }
+
+  /**
+   * The name of a field of a lookup pair, with the backticks removed from every part of it, so that
+   * `info`.`Brand Name`, info.`Brand Name` and `info.Brand Name` all name the field "info.Brand
+   * Name".
+   */
+  private String lookupFieldName(OpenSearchPPLParser.FieldExpressionContext field) {
+    return internalVisitExpression(field.qualifiedName()).toString();
   }
 
   @Override

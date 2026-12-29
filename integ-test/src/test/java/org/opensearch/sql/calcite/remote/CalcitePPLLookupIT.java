@@ -494,4 +494,40 @@ public class CalcitePPLLookupIT extends PPLIntegTestCase {
         rows(1004, "David", null, 0, null),
         rows(1005, "Jane", "Scientist", 90000, "DATA"));
   }
+
+  // https://github.com/opensearch-project/sql/issues/4516
+  @Test
+  public void testBackticksOnStructAndNestedFieldsWithSpaces() throws IOException {
+    Request order = TestUtils.seedDocRequest("bt_orders", "1");
+    order.setJsonEntity("{\"product_id\": \"p1\", \"name\": \"order 1\"}");
+    client().performRequest(order);
+    Request product = TestUtils.seedDocRequest("bt_products", "1");
+    product.setJsonEntity(
+        "{\"product_id\": \"p1\", \"info\": {\"Brand Name\": \"Acme\", \"Price USD\": 10}}");
+    client().performRequest(product);
+
+    JSONObject result =
+        executeQuery("source = bt_orders | LOOKUP bt_products product_id APPEND `info`");
+    verifyNumOfRows(result, 1);
+    assertTrue(result.toString().contains("Acme"));
+
+    result =
+        executeQuery(
+            "source = bt_orders | LOOKUP bt_products product_id APPEND `info.Brand Name`"
+                + " | fields product_id, `info.Brand Name`");
+    verifyDataRows(result, rows("p1", "Acme"));
+
+    result =
+        executeQuery(
+            "source = bt_orders | LOOKUP bt_products `product_id` REPLACE `info.Brand Name` AS"
+                + " `brand`  | fields product_id, brand");
+    verifyDataRows(result, rows("p1", "Acme"));
+
+    // every part of a dotted name can be backticked on its own
+    result =
+        executeQuery(
+            "source = bt_orders | LOOKUP bt_products product_id APPEND `info`.`Brand Name`"
+                + " | fields product_id, `info.Brand Name`");
+    verifyDataRows(result, rows("p1", "Acme"));
+  }
 }

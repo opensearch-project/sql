@@ -55,6 +55,10 @@ The strategy controls what happens when the output field already exists on your 
 
 `replace` wins; `append` only fills gaps. If the output field does not exist on your results yet, both strategies simply add it. `output` is an accepted synonym for `replace`, provided for SPL compatibility.
 
+### Field names with spaces or special characters
+
+Enclose a field name in backticks when it contains a space or another special character, for example `` lookup products product_id append `info.Brand Name` ``. Backticks can be used on any field name of the clause, including the names on either side of `AS`. Without backticks, a name with a space is a syntax error.
+
 ## Syntax
 
 ```syntax
