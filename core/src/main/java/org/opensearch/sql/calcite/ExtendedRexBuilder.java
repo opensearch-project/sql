@@ -17,6 +17,7 @@ import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.runtime.SqlFunctions;
 import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -180,6 +181,12 @@ public class ExtendedRexBuilder extends RexBuilder {
                 String.format(Locale.ROOT, "Cannot cast from %s to %s", argExprType, udt.name()));
       };
     }
+    // Calcite folds a safe cast of a non-numeric string literal to NULL, except below FLOOR and
+    // CEIL. There the generated code parses the literal in a static initializer, outside the try
+    // block of the cast, and the whole query fails. Fold it here.
+    else if (safe && isNonNumericStringLiteral(exp, sqlType)) {
+      return makeNullLiteral(type);
+    }
     // Calcite compiles SAFE_CAST into a lambda, and the lambda cannot read the non-final local that
     // holds the value of a CASE operand ("Cannot access non-final local variable
     // case_when_value"). Push the cast into the branches so no SAFE_CAST has a CASE operand.
@@ -222,6 +229,30 @@ public class ExtendedRexBuilder extends RexBuilder {
       return makeCall(type, PPLBuiltinOperators.BINARY, List.of(exp));
     }
     return super.makeCast(pos, type, exp, matchNullability, safe, format);
+  }
+
+  /**
+   * Whether the expression is a string literal that Calcite's generated code cannot parse as the
+   * given BIGINT or floating point type.
+   */
+  private static boolean isNonNumericStringLiteral(RexNode exp, SqlTypeName targetType) {
+    if (!SqlTypeUtil.isCharacter(exp.getType()) || !(exp instanceof RexLiteral literal)) {
+      return false;
+    }
+    String value = literal.getValueAs(String.class);
+    if (value == null) {
+      return false;
+    }
+    try {
+      switch (targetType) {
+        case BIGINT -> SqlFunctions.toLong(value);
+        case FLOAT, REAL, DOUBLE -> SqlFunctions.toDouble(value);
+        default -> {}
+      }
+      return false;
+    } catch (IllegalArgumentException e) {
+      return true;
+    }
   }
 
   /**
