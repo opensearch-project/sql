@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.rel.RelNode;
+import org.opensearch.sql.calcite.plan.ExecutionCheckpoint;
 import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.monitor.profile.ProfilePlanNode;
 
@@ -25,6 +26,11 @@ public final class PlanProfileBuilder {
   }
 
   private static ProfilePlan profileRel(RelNode rel) {
+    if (rel instanceof ExecutionCheckpoint) {
+      // Not an operator of the query: the profile shows its input in its place.
+      ProfilePlan input = profileRel(rel.getInput(0));
+      return new ProfilePlan(rel.copy(rel.getTraitSet(), List.of(input.rel())), input.planRoot());
+    }
     List<ProfilePlan> childPlans = new ArrayList<>();
     for (RelNode input : rel.getInputs()) {
       childPlans.add(profileRel(input));

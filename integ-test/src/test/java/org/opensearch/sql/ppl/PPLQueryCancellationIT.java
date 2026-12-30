@@ -54,6 +54,31 @@ public class PPLQueryCancellationIT extends PPLIntegTestCase {
   /** How long the client waits for the answer once the query is cancelled. On main: forever. */
   private static final long ANSWER_WITHIN_SECONDS = 15;
 
+  private static final String JOIN_INDEX = "ppl_query_cancellation_join_fixture";
+
+  /** The most rows a join reads from its right side by default. */
+  private static final int JOIN_DOCS = 50_000;
+
+  /** Rows are checked one by one, so the answer follows the cancel at once. */
+  private static final long ROWS_ANSWER_WITHIN_SECONDS = 5;
+
+  /**
+   * Every document has the same key, so the join hands {@code JOIN_DOCS}² rows to the aggregation
+   * after both sides are read: the work is in processing rows, not in reading them.
+   */
+  private static final String PROCESSING_HEAVY_QUERY =
+      "source="
+          + JOIN_INDEX
+          + " | join left = a right = b ON a.k = b.k "
+          + JOIN_INDEX
+          + " | stats count() as c";
+
+  /** One search per document, so a scan of it outlasts the timeouts below on a fast host too. */
+  private static final String SCAN_INDEX = "ppl_query_cancellation_scan_fixture";
+
+  private static final String SCAN_QUERY =
+      "source=" + SCAN_INDEX + " | streamstats count() as c | stats max(c) as total";
+
   /** How much later than the timeout the answer may come. */
   private static final long ANSWER_SLACK_MILLIS = 10_000;
 
@@ -64,6 +89,33 @@ public class PPLQueryCancellationIT extends PPLIntegTestCase {
     super.init();
     enableCalcite();
     AsyncPPLTestHelpers.createIndex(client(), INDEX, 10);
+    AsyncPPLTestHelpers.createIndex(client(), SCAN_INDEX, 100_000);
+    Request pageSize = new Request("PUT", "/" + SCAN_INDEX + "/_settings");
+    pageSize.setJsonEntity("{\"index.max_result_window\":1}");
+    client().performRequest(pageSize);
+    createJoinIndex();
+  }
+
+  private void createJoinIndex() throws IOException {
+    if (client()
+            .performRequest(new Request("HEAD", "/" + JOIN_INDEX))
+            .getStatusLine()
+            .getStatusCode()
+        == 200) {
+      return;
+    }
+    Request create = new Request("PUT", "/" + JOIN_INDEX);
+    create.setJsonEntity(
+        "{\"settings\":{\"number_of_shards\":1,\"number_of_replicas\":0},"
+            + "\"mappings\":{\"properties\":{\"k\":{\"type\":\"integer\"}}}}");
+    client().performRequest(create);
+    StringBuilder bulk = new StringBuilder();
+    for (int i = 0; i < JOIN_DOCS; i++) {
+      bulk.append("{\"index\":{}}\n{\"k\":1}\n");
+    }
+    Request load = new Request("POST", "/" + JOIN_INDEX + "/_bulk?refresh=true");
+    load.setJsonEntity(bulk.toString());
+    client().performRequest(load);
   }
 
   @After
@@ -126,6 +178,30 @@ public class PPLQueryCancellationIT extends PPLIntegTestCase {
     assertQueryStopped();
   }
 
+  @Test
+  public void theQueryTimeoutStopsAScanWith408AndLeavesNoPit() throws Exception {
+    setTransient(QUERY_TIMEOUT, "3s");
+    long start = System.nanoTime();
+    CompletableFuture<Response> answer = send(SCAN_QUERY);
+    boolean sawPit = false;
+    while (!answer.isDone() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(20)) {
+      sawPit |= !AsyncPPLTestHelpers.openPits(client()).isEmpty();
+      Thread.sleep(100);
+    }
+
+    ResponseException e = answer(answer, 1);
+    assertTimedOut(e, "3s", start, 3_000);
+    Assert.assertTrue("the query never read under a PIT", sawPit);
+    assertQueryStopped();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!AsyncPPLTestHelpers.openPits(client()).isEmpty()) {
+      Assert.assertTrue(
+          "a PIT is left: " + AsyncPPLTestHelpers.openPits(client()), System.nanoTime() < deadline);
+      Thread.sleep(100);
+    }
+    assertNoSearchTask();
+  }
+
   private static void assertTimedOut(
       ResponseException e, String timeout, long startNanos, long timeoutMillis) throws IOException {
     long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
@@ -179,6 +255,25 @@ public class PPLQueryCancellationIT extends PPLIntegTestCase {
 
     AsyncPPLTestHelpers.deleteAsyncQuery(client(), id);
 
+    assertQueryStopped();
+  }
+
+  @Test
+  public void tasksCancelStopsAJoinWhileItProcessesRowsWith500() throws Exception {
+    CompletableFuture<Response> answer = send(PROCESSING_HEAVY_QUERY);
+    awaitBusyWorker();
+    // By now the join and the aggregation are processing rows.
+    Thread.sleep(5_000);
+    assertNoSearchTask();
+    Assert.assertFalse("the query ended before the cancel", answer.isDone());
+
+    client().performRequest(new Request("POST", "/_tasks/_cancel?actions=" + PPLQueryAction.NAME));
+    ResponseException e = answer(answer, ROWS_ANSWER_WITHIN_SECONDS);
+
+    Assert.assertEquals(500, e.getResponse().getStatusLine().getStatusCode());
+    JSONObject error =
+        new JSONObject(getResponseBody(e.getResponse(), true)).getJSONObject("error");
+    Assert.assertEquals("TaskCancelledException", error.getString("type"));
     assertQueryStopped();
   }
 
@@ -272,6 +367,14 @@ public class PPLQueryCancellationIT extends PPLIntegTestCase {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (activeSqlWorkers() != 0 || pplTaskCount() != 0) {
       Assert.assertTrue("the query is still running", System.nanoTime() < deadline);
+      Thread.sleep(100);
+    }
+  }
+
+  private void assertNoSearchTask() throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (taskCount("indices:data/read/search*") != 0) {
+      Assert.assertTrue("a search task is left", System.nanoTime() < deadline);
       Thread.sleep(100);
     }
   }

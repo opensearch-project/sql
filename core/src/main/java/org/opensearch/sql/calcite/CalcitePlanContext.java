@@ -56,6 +56,9 @@ public class CalcitePlanContext {
   /** This thread local variable is only used to skip script encoding in script pushdown. */
   public static final ThreadLocal<Boolean> skipEncoding = ThreadLocal.withInitial(() -> false);
 
+  /** Set while a plan is only captured for explain or analyze output, and not run. */
+  public static final ThreadLocal<Boolean> planOnly = ThreadLocal.withInitial(() -> false);
+
   /** When true, the execution engine strips all-null columns from the result (used by timewrap). */
   public static final ThreadLocal<Boolean> stripNullColumns = ThreadLocal.withInitial(() -> false);
 

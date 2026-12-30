@@ -298,7 +298,10 @@ public class OpenSearchNodeClient implements OpenSearchClient {
           }
           return response;
         },
-        req -> client.searchScroll(req).actionGet());
+        req -> {
+          applyParentTask(req);
+          return client.searchScroll(req).actionGet();
+        });
   }
 
   /** Progress is best-effort and must not fail the search. */
@@ -316,9 +319,17 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     }
   }
 
+  /**
+   * Makes {@code req} a child of the query's task. Refuses it once the task is cancelled:
+   * OpenSearch refuses a child of a cancelled task only while the task is registered, and the task
+   * of an asynchronous query no longer is.
+   */
   private void applyParentTask(ActionRequest req) {
     CancellableTask task = OpenSearchQueryManager.getCancellableTask();
     if (task != null) {
+      if (task.isCancelled()) {
+        throw new TaskCancelledException("The task is cancelled.");
+      }
       req.setParentTask(new TaskId(client.getLocalNodeId(), task.getId()));
     }
   }

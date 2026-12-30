@@ -163,6 +163,22 @@ class QueryServiceCancellationTest {
   }
 
   @Test
+  void aLegacyQueryCancelledWhileItRunsFailsWithTheCancellation() {
+    when(settings.getSettingValue(Key.CALCITE_ENGINE_ENABLED)).thenReturn(false);
+    when(analyzer.analyze(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              cancelled = true;
+              throw new IllegalStateException("the query stopped");
+            });
+    AtomicReference<Exception> failure = new AtomicReference<>();
+
+    queryService.execute(plan, QueryType.PPL, null, false, cancellation, into(failure));
+
+    assertCancelled(failure.get(), null);
+  }
+
+  @Test
   void aFailureOfAQueryThatWasNotCancelledIsReportedAsIs() {
     RuntimeException other = new RuntimeException("other");
     AtomicReference<Exception> failure = new AtomicReference<>();

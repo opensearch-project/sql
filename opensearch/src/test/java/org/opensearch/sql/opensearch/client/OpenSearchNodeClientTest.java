@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.lucene.search.TotalHits;
@@ -714,6 +715,46 @@ class OpenSearchNodeClientTest {
     assertEquals(new TaskId("node-1", 7L), createParent.get());
     // OpenSearch refuses new children of a cancelled task, so a child delete would leak the PIT.
     assertFalse(deleteParent.get().isSet());
+  }
+
+  @Test
+  void a_cancelled_query_sends_no_pit_creation_and_no_search() {
+    CancellableTask task = mock(CancellableTask.class);
+    when(task.isCancelled()).thenReturn(true);
+    OpenSearchRequest request = mock(OpenSearchRequest.class);
+    when(request.search(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation
+                  .<Function<SearchRequest, SearchResponse>>getArgument(0)
+                  .apply(new SearchRequest());
+              return null;
+            });
+    OpenSearchRequest scroll = mock(OpenSearchRequest.class);
+    when(scroll.search(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation
+                  .<Function<SearchScrollRequest, SearchResponse>>getArgument(1)
+                  .apply(new SearchScrollRequest("scroll123"));
+              return null;
+            });
+
+    OpenSearchQueryManager.setCancellableTask(task);
+    try {
+      assertThrows(
+          TaskCancelledException.class,
+          () ->
+              client.createPit(
+                  new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+      assertThrows(TaskCancelledException.class, () -> client.search(request));
+      assertThrows(TaskCancelledException.class, () -> client.search(scroll));
+    } finally {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+    verify(nodeClient, never()).execute(eq(CreatePitAction.INSTANCE), any(), any());
+    verify(nodeClient, never()).search(any());
+    verify(nodeClient, never()).searchScroll(any());
   }
 
   @Test

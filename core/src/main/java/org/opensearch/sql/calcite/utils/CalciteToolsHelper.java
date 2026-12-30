@@ -113,6 +113,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.sql.calcite.CalcitePlanContext;
 import org.opensearch.sql.calcite.plan.CheckedPrograms;
 import org.opensearch.sql.calcite.plan.CheckedRexBuilder;
+import org.opensearch.sql.calcite.plan.ExecutionCheckpoint;
 import org.opensearch.sql.calcite.plan.PlanningCheckpoints;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.plan.Scannable;
@@ -485,7 +486,13 @@ public class CalciteToolsHelper {
 
     @Override
     protected PreparedResult implement(RelRoot root) {
-      PlanningCheckpoints.cancellationOf(planner).checkCancelled();
+      QueryCancellation cancellation = PlanningCheckpoints.cancellationOf(planner);
+      cancellation.checkCancelled();
+      // Rows into buffering operators check the query's cancellation. A plan that is only printed
+      // does not run, so it keeps the shape and estimates it has without checkpoints.
+      if (cancellation != QueryCancellation.NONE && !CalcitePlanContext.planOnly.get()) {
+        root = root.withRel(ExecutionCheckpoint.insert(root.rel, cancellation));
+      }
       ProfileContext profileContext = QueryProfiling.current();
       if (profileContext.isEnabled()) {
         PlanProfileBuilder.ProfilePlan plan = PlanProfileBuilder.profile(root.rel);

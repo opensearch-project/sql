@@ -179,7 +179,8 @@ public class QueryService {
       executeWithCalcite(plan, queryType, highlightConfig, includeMetadata, cancellation, listener);
     } else if (!failIfCancelled(cancellation, listener)) {
       // The V2 engine has no notion of metadata fields, so includeMetadata is ignored there.
-      executeWithLegacy(plan, queryType, listener, Optional.empty());
+      executeWithLegacy(
+          plan, queryType, reportingCancellation(listener, cancellation), Optional.empty());
     }
   }
 
@@ -494,10 +495,13 @@ public class QueryService {
                             physicalPlanRef.set(
                                 RelOptUtil.toString(relRoot.rel, SqlExplainLevel.ALL_ATTRIBUTES));
                           })) {
+                    CalcitePlanContext.planOnly.set(true);
                     try (java.sql.PreparedStatement ignored =
                         OpenSearchRelRunners.run(context, calcitePlan)) {
                     } catch (java.sql.SQLException e) {
                       throw new RuntimeException(e);
+                    } finally {
+                      CalcitePlanContext.planOnly.remove();
                     }
                   }
 
