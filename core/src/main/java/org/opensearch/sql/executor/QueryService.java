@@ -15,6 +15,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.apache.calcite.jdbc.CalciteSchema;
+import org.apache.calcite.plan.Contexts;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelTraitDef;
 import org.apache.calcite.rel.RelCollation;
@@ -163,9 +164,20 @@ public class QueryService {
       HighlightConfig highlightConfig,
       boolean includeMetadata,
       ResponseListener<ExecutionEngine.QueryResponse> listener) {
+    execute(plan, queryType, highlightConfig, includeMetadata, QueryCancellation.NONE, listener);
+  }
+
+  /** Execute a query that stops planning once {@code cancellation} says it was cancelled. */
+  public void execute(
+      UnresolvedPlan plan,
+      QueryType queryType,
+      HighlightConfig highlightConfig,
+      boolean includeMetadata,
+      QueryCancellation cancellation,
+      ResponseListener<ExecutionEngine.QueryResponse> listener) {
     if (shouldUseCalcite(queryType)) {
-      executeWithCalcite(plan, queryType, highlightConfig, includeMetadata, listener);
-    } else {
+      executeWithCalcite(plan, queryType, highlightConfig, includeMetadata, cancellation, listener);
+    } else if (!failIfCancelled(cancellation, listener)) {
       // The V2 engine has no notion of metadata fields, so includeMetadata is ignored there.
       executeWithLegacy(plan, queryType, listener, Optional.empty());
     }
@@ -199,28 +211,53 @@ public class QueryService {
       ResponseListener<ExecutionEngine.ExplainResponse> listener,
       ExplainMode mode,
       Format format) {
+    explain(
+        plan,
+        queryType,
+        highlightConfig,
+        includeMetadata,
+        QueryCancellation.NONE,
+        listener,
+        mode,
+        format);
+  }
+
+  /** Explain a query that stops planning once {@code cancellation} says it was cancelled. */
+  public void explain(
+      UnresolvedPlan plan,
+      QueryType queryType,
+      HighlightConfig highlightConfig,
+      boolean includeMetadata,
+      QueryCancellation cancellation,
+      ResponseListener<ExecutionEngine.ExplainResponse> listener,
+      ExplainMode mode,
+      Format format) {
     if (shouldUseCalcite(queryType)) {
-      explainWithCalcite(plan, queryType, highlightConfig, includeMetadata, listener, mode, format);
-    } else {
+      explainWithCalcite(
+          plan, queryType, highlightConfig, includeMetadata, cancellation, listener, mode, format);
+    } else if (!failIfCancelled(cancellation, listener)) {
       // The V2 engine has no notion of metadata fields, so includeMetadata is ignored there.
       explainWithLegacy(plan, queryType, listener, mode, Optional.empty());
     }
   }
 
-  public void executeWithCalcite(
-      UnresolvedPlan plan,
-      QueryType queryType,
-      HighlightConfig highlightConfig,
-      ResponseListener<ExecutionEngine.QueryResponse> listener) {
-    executeWithCalcite(plan, queryType, highlightConfig, false, listener);
-  }
-
+  /**
+   * Executes with Calcite, stopping parsing and planning once {@code cancellation} says the query
+   * was cancelled. A cancelled query does not fall back to the legacy engine and fails with the
+   * cancellation's failure.
+   */
   public void executeWithCalcite(
       UnresolvedPlan plan,
       QueryType queryType,
       HighlightConfig highlightConfig,
       boolean includeMetadata,
-      ResponseListener<ExecutionEngine.QueryResponse> listener) {
+      QueryCancellation cancellation,
+      ResponseListener<ExecutionEngine.QueryResponse> queryListener) {
+    ResponseListener<ExecutionEngine.QueryResponse> listener =
+        reportingCancellation(queryListener, cancellation);
+    if (failIfCancelled(cancellation, listener)) {
+      return;
+    }
     CalcitePlanContext.run(
         () -> {
           try {
@@ -232,7 +269,7 @@ public class QueryService {
                   try (ProfileScope analyzePhase = ProfileScope.open(MetricName.ANALYZE)) {
                     context =
                         CalcitePlanContext.create(
-                            buildFrameworkConfig(),
+                            buildFrameworkConfig(cancellation),
                             SysLimit.fromSettings(settings),
                             queryType,
                             includeMetadata);
@@ -261,7 +298,9 @@ public class QueryService {
                 },
                 QueryService.class);
           } catch (Throwable t) {
-            if (isCalciteFallbackAllowed(t) && !(t instanceof NonFallbackCalciteException)) {
+            if (!cancellation.isCancelled()
+                && isCalciteFallbackAllowed(t)
+                && !(t instanceof NonFallbackCalciteException)) {
               log.warn("Fallback to V2 query engine since got exception", t);
               executeWithLegacy(plan, queryType, listener, Optional.of(t));
             } else {
@@ -293,23 +332,25 @@ public class QueryService {
     }
   }
 
-  public void explainWithCalcite(
-      UnresolvedPlan plan,
-      QueryType queryType,
-      HighlightConfig highlightConfig,
-      ResponseListener<ExecutionEngine.ExplainResponse> listener,
-      ExplainMode mode) {
-    explainWithCalcite(plan, queryType, highlightConfig, false, listener, mode, null);
-  }
-
+  /**
+   * Explains with Calcite, stopping planning once {@code cancellation} says the query was
+   * cancelled. A cancelled query does not fall back to the legacy engine and fails with the
+   * cancellation's failure.
+   */
   public void explainWithCalcite(
       UnresolvedPlan plan,
       QueryType queryType,
       HighlightConfig highlightConfig,
       boolean includeMetadata,
-      ResponseListener<ExecutionEngine.ExplainResponse> listener,
+      QueryCancellation cancellation,
+      ResponseListener<ExecutionEngine.ExplainResponse> explainListener,
       ExplainMode mode,
       Format format) {
+    ResponseListener<ExecutionEngine.ExplainResponse> listener =
+        reportingCancellation(explainListener, cancellation);
+    if (failIfCancelled(cancellation, listener)) {
+      return;
+    }
     CalcitePlanContext.run(
         () -> {
           try {
@@ -318,7 +359,7 @@ public class QueryService {
                 () -> {
                   CalcitePlanContext context =
                       CalcitePlanContext.create(
-                          buildFrameworkConfig(),
+                          buildFrameworkConfig(cancellation),
                           SysLimit.fromSettings(settings),
                           queryType,
                           includeMetadata);
@@ -342,7 +383,7 @@ public class QueryService {
                 },
                 QueryService.class);
           } catch (Throwable t) {
-            if (isCalciteFallbackAllowed(t)) {
+            if (!cancellation.isCancelled() && isCalciteFallbackAllowed(t)) {
               log.warn("Fallback to V2 query engine since got exception", t);
               explainWithLegacy(plan, queryType, listener, mode, Optional.of(t));
             } else {
@@ -353,8 +394,17 @@ public class QueryService {
         settings);
   }
 
+  /** Analyzes with Calcite, stopping once {@code cancellation} says the query was cancelled. */
   public void analyzeWithCalcite(
-      UnresolvedPlan plan, QueryType queryType, ResponseListener<AnalyzeResponse> listener) {
+      UnresolvedPlan plan,
+      QueryType queryType,
+      QueryCancellation cancellation,
+      ResponseListener<AnalyzeResponse> analyzeListener) {
+    ResponseListener<AnalyzeResponse> listener =
+        reportingCancellation(analyzeListener, cancellation);
+    if (failIfCancelled(cancellation, listener)) {
+      return;
+    }
     if (!shouldUseCalcite(queryType)) {
       listener.onFailure(
           new UnsupportedOperationException(
@@ -376,6 +426,8 @@ public class QueryService {
         plan,
         queryType,
         null,
+        false,
+        cancellation,
         new ResponseListener<>() {
           @Override
           public void onResponse(ExecutionEngine.QueryResponse response) {
@@ -427,7 +479,9 @@ public class QueryService {
                 () -> {
                   CalcitePlanContext context =
                       CalcitePlanContext.create(
-                          buildFrameworkConfig(), SysLimit.fromSettings(settings), queryType);
+                          buildFrameworkConfig(cancellation),
+                          SysLimit.fromSettings(settings),
+                          queryType);
                   RelNode relNode = analyze(plan, context);
                   RelNode calcitePlan =
                       withCheckedArithmetic(convertToCalcitePlan(relNode, context), context);
@@ -728,7 +782,51 @@ public class QueryService {
     return isCalciteEnabled(settings) && queryType == QueryType.PPL;
   }
 
-  private FrameworkConfig buildFrameworkConfig() {
+  /**
+   * Fails {@code listener} with the cancellation's failure if the query was already cancelled.
+   *
+   * @return whether it did
+   */
+  private static boolean failIfCancelled(
+      QueryCancellation cancellation, ResponseListener<?> listener) {
+    ErrorReport report = cancellation.failureReport(null);
+    if (report == null) {
+      return false;
+    }
+    listener.onFailure(report);
+    return true;
+  }
+
+  /**
+   * Reports the cancellation's failure in place of the failure a cancelled query ends with, which
+   * is usually that failure wrapped by Calcite or a stage handler, or an error it caused. It is
+   * reported as {@link QueryCancellation#failureReport}, with the stage of the failure it replaces.
+   */
+  static <T> ResponseListener<T> reportingCancellation(
+      ResponseListener<T> listener, QueryCancellation cancellation) {
+    if (cancellation == QueryCancellation.NONE) {
+      return listener;
+    }
+    return new ResponseListener<>() {
+      @Override
+      public void onResponse(T response) {
+        listener.onResponse(response);
+      }
+
+      @Override
+      public void onFailure(Exception e) {
+        ErrorReport report = cancellation.failureReport(e);
+        if (report == null) {
+          listener.onFailure(e);
+          return;
+        }
+        log.debug("The cancelled query ended with", e);
+        listener.onFailure(report);
+      }
+    };
+  }
+
+  private FrameworkConfig buildFrameworkConfig(QueryCancellation cancellation) {
     // Use simple calcite schema since we don't compute tables in advance of the query.
     final SchemaPlus rootSchema = CalciteSchema.createRootSchema(true, false).plus();
     final SchemaPlus opensearchSchema =
@@ -741,6 +839,10 @@ public class QueryService {
             .traitDefs((List<RelTraitDef>) null)
             .programs(Programs.standard())
             .typeSystem(OpenSearchTypeSystem.INSTANCE);
+    if (cancellation != QueryCancellation.NONE) {
+      // Planner code finds the query's cancellation in the planner's context.
+      configBuilder.context(Contexts.of(cancellation));
+    }
     return configBuilder.build();
   }
 

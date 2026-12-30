@@ -8,6 +8,7 @@ package org.opensearch.sql.executor.execution;
 import org.opensearch.sql.ast.statement.ExplainMode;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryId;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.protocol.response.format.Format;
@@ -44,6 +45,13 @@ public class ExplainPlan extends AbstractPlan {
     this.mode = mode;
     this.format = format;
     this.explainListener = explainListener;
+  }
+
+  /** The explained plan is the one that plans, so it is cancelled with this one. */
+  @Override
+  public void setCancellation(QueryCancellation cancellation) {
+    super.setCancellation(cancellation);
+    plan.setCancellation(cancellation);
   }
 
   @Override
