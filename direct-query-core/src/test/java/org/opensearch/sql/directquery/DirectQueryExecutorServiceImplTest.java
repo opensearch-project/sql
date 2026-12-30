@@ -366,4 +366,23 @@ public class DirectQueryExecutorServiceImplTest {
     assertEquals("Failed to write resources", exception.getCause().getMessage());
   }
 
+  @Test
+  public void testExecuteDirectQueryWithNullAndEmptyExceptionMessages() {
+    String dataSource = "prometheusDataSource";
+    ExecuteDirectQueryRequest request = new ExecuteDirectQueryRequest();
+    request.setDataSources(dataSource);
+    request.setQuery("up");
+
+    when(dataSourceClientFactory.getDataSourceType(dataSource))
+        .thenThrow(new RuntimeException())
+        .thenThrow(new RuntimeException(""));
+
+    ExecuteDirectQueryResponse nullMsgResponse = executorService.executeDirectQuery(request);
+    JSONObject nullMsgJson = new JSONObject(nullMsgResponse.getResult());
+    assertEquals("RuntimeException", nullMsgJson.getString("error"));
+
+    ExecuteDirectQueryResponse emptyMsgResponse = executorService.executeDirectQuery(request);
+    JSONObject emptyMsgJson = new JSONObject(emptyMsgResponse.getResult());
+    assertEquals("RuntimeException", emptyMsgJson.getString("error"));
+  }
 }
