@@ -60,4 +60,27 @@ public interface QueryCancellation {
     }
     return report.build();
   }
+
+  /**
+   * Whether the request times out by itself, so the query needs no timer of its own. Its threads
+   * work on it inside {@link #enterThread} scopes.
+   */
+  default boolean hasRequestTimeout() {
+    return false;
+  }
+
+  /**
+   * Marks the current thread as working on the query until the returned scope closes. For a query
+   * with a request timeout, a cancel interrupts the thread meanwhile, so a blocking wait ends.
+   * Close the scope on the same thread.
+   */
+  default Scope enterThread() {
+    return () -> {};
+  }
+
+  /** The time a thread works on the query, from {@link #enterThread} until it closes. */
+  interface Scope extends AutoCloseable {
+    @Override
+    void close();
+  }
 }

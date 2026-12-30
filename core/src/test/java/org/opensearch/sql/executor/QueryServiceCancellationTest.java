@@ -6,15 +6,23 @@
 package org.opensearch.sql.executor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -126,6 +134,62 @@ class QueryServiceCancellationTest {
     queryService.analyzeWithCalcite(plan, QueryType.PPL, cancellation, into(failure));
 
     assertCancelled(failure.get(), QueryProcessingStage.ANALYZING);
+  }
+
+  @Test
+  void withARequestTimeoutAnalyzeWaitsThroughAnInterruptForTheQueryOnAnotherPool()
+      throws Exception {
+    QueryCancellation timed =
+        new QueryCancellation() {
+          @Override
+          public RuntimeException failure() {
+            return cancelled ? CANCELLED : null;
+          }
+
+          @Override
+          public boolean hasRequestTimeout() {
+            return true;
+          }
+        };
+    QueryService service = spy(queryService);
+    // The query was handed to another pool, which answers later.
+    AtomicReference<ResponseListener<ExecutionEngine.QueryResponse>> running =
+        new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              running.set(invocation.getArgument(5));
+              return null;
+            })
+        .when(service)
+        .executeWithCalcite(any(), any(), any(), anyBoolean(), any(), any());
+    AtomicReference<Exception> failure = new AtomicReference<>();
+    AtomicBoolean interruptedWhenDone = new AtomicBoolean();
+    Thread analyze =
+        new Thread(
+            () -> {
+              service.analyzeWithCalcite(plan, QueryType.PPL, timed, into(failure));
+              interruptedWhenDone.set(Thread.currentThread().isInterrupted());
+            });
+    analyze.start();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (running.get() == null || analyze.getState() != Thread.State.WAITING) {
+      assertTrue(System.nanoTime() < deadline, "analyze never waited");
+      Thread.sleep(10);
+    }
+
+    // The cancel interrupts the waiting thread, which keeps waiting for the other pool.
+    cancelled = true;
+    analyze.interrupt();
+    analyze.join(200);
+    assertTrue(analyze.isAlive(), "the interrupt ended the wait");
+    assertNull(failure.get());
+
+    running.get().onFailure(new IllegalStateException("stopped on the other pool"));
+    analyze.join(TimeUnit.SECONDS.toMillis(10));
+
+    assertFalse(analyze.isAlive());
+    assertCancelled(failure.get(), null);
+    assertTrue(interruptedWhenDone.get(), "the interrupt is kept for the thread");
   }
 
   @Test

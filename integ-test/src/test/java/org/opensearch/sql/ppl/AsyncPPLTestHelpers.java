@@ -371,7 +371,7 @@ public final class AsyncPPLTestHelpers {
     }
   }
 
-  private static Map<String, Map<String, Integer>> poolStats(RestClient node, String nodeId)
+  static Map<String, Map<String, Integer>> poolStats(RestClient node, String nodeId)
       throws IOException {
     JSONObject raw =
         new JSONObject(

@@ -21,10 +21,12 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskId;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryId;
 import org.opensearch.sql.executor.QueryManager;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.executor.execution.AbstractPlan;
+import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.TaskManager;
 import org.opensearch.threadpool.Scheduler;
@@ -80,18 +82,26 @@ public class OpenSearchQueryManager implements QueryManager {
     TimeValue timeout = settings.getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT);
     CancellableTask cancelTask = cancellableTask.get();
     cancellableTask.remove();
-    schedule(nodeClient, queryPlan::execute, timeout, cancelTask);
+    schedule(nodeClient, queryPlan::execute, timeout, cancelTask, queryPlan.getCancellation());
 
     return queryPlan.getQueryId();
   }
 
   private void schedule(
-      NodeClient client, Runnable task, TimeValue timeout, CancellableTask cancelTask) {
+      NodeClient client,
+      Runnable task,
+      TimeValue timeout,
+      CancellableTask cancelTask,
+      QueryCancellation cancellation) {
     ThreadPool threadPool = client.threadPool();
 
     Runnable wrappedTask =
         withCurrentContext(
             () -> {
+              if (cancellation.hasRequestTimeout()) {
+                runOnRequestTimeout(task, cancelTask, cancellation);
+                return;
+              }
               final Thread executionThread = Thread.currentThread();
               final AtomicBoolean deadlineExpired = new AtomicBoolean(false);
 
@@ -141,6 +151,35 @@ public class OpenSearchQueryManager implements QueryManager {
       threadPool.executor(SQL_WORKER_THREAD_POOL_NAME).execute(wrappedTask);
     } catch (OpenSearchRejectedExecutionException e) {
       throw new WorkerPoolSaturatedException(SQL_WORKER_THREAD_POOL_NAME);
+    }
+  }
+
+  /**
+   * Runs a query whose request times out by itself, so it needs no timer here. The thread works on
+   * it inside {@code cancellation}'s scope, where a cancel interrupts it, and the query answers
+   * when it stops. Unless it was answered while it waited for this thread, its task stays
+   * registered until then, so OpenSearch cancels and refuses the searches it starts.
+   */
+  static void runOnRequestTimeout(
+      Runnable task, @Nullable CancellableTask cancelTask, QueryCancellation cancellation) {
+    // Other routes still interrupt threads of this pool; drop an interrupt one of them left behind.
+    Thread.interrupted();
+    setCancellableTask(cancelTask);
+    // The scope comes first, so from here a cancel is answered by this thread, after it accounted
+    // its work, and not at once.
+    try (QueryCancellation.Scope ignored = cancellation.enterThread()) {
+      ThreadResourceAccounting.Scope accounting = ThreadResourceAccounting.enter(cancelTask);
+      try {
+        task.run();
+      } finally {
+        accounting.close();
+      }
+    } finally {
+      clearCancellableTask();
+      // An answer after the query was already answered is dropped, and with it the profile clear.
+      QueryProfiling.clear();
+      // Drop an interrupt that another route's timer sent while this query ran.
+      Thread.interrupted();
     }
   }
 

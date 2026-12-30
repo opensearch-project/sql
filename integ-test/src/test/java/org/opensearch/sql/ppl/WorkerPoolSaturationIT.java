@@ -12,11 +12,17 @@ import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.awaitPoolsIdle;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.deleteAsyncQuery;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.localNodeId;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.pollUntilTerminal;
+import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.poolStats;
 import static org.opensearch.sql.ppl.AsyncPPLTestHelpers.postPpl;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Assert;
@@ -74,6 +80,7 @@ public class WorkerPoolSaturationIT extends PPLIntegTestCase {
       }
     }
     jobIds.clear();
+    setSlowPageSize(10);
     awaitPoolsIdle(client(), localNodeId(client()));
   }
 
@@ -126,6 +133,105 @@ public class WorkerPoolSaturationIT extends PPLIntegTestCase {
     Assert.assertTrue(terminal.getJSONObject("error").toString().contains(saturated(COMPLEX_POOL)));
   }
 
+  /** A query cancelled while it waits for a worker is answered then, not once it gets one. */
+  @Test
+  public void aQueuedQueryCancelledWithTasksCancelIsAnsweredAtOnce() throws Exception {
+    setComplexPoolEnabled(false);
+    setSlowPageSize(1);
+    String nodeId = localNodeId(client());
+    busy.add(startSync(SLOW_QUERY));
+    awaitPoolBusy(client(), nodeId, WORKER_POOL, 1, 0);
+    Set<String> running = pplTaskIds();
+    CompletableFuture<Response> queued = new CompletableFuture<>();
+    busy.add(startSync(SLOW_QUERY, queued));
+    awaitPoolBusy(client(), nodeId, WORKER_POOL, 1, 1);
+    Set<String> ids = pplTaskIds();
+    ids.removeAll(running);
+    Assert.assertEquals(ids.toString(), 1, ids.size());
+
+    long start = System.nanoTime();
+    client().performRequest(new Request("POST", "/_tasks/" + ids.iterator().next() + "/_cancel"));
+    ResponseException e;
+    try {
+      queued.get(5, TimeUnit.SECONDS);
+      throw new AssertionError("expected an error");
+    } catch (ExecutionException failure) {
+      e = (ResponseException) failure.getCause();
+    }
+
+    long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+    Assert.assertEquals(500, e.getResponse().getStatusLine().getStatusCode());
+    Assert.assertTrue(errorBody(e), errorBody(e).contains("TaskCancelledException"));
+    Assert.assertTrue("answered after " + tookMillis + " ms", tookMillis < 2_000);
+    // The first query still holds the only worker.
+    Assert.assertEquals(1, (int) poolStats(client(), nodeId).get(WORKER_POOL).get("active"));
+  }
+
+  /** The query timeout counts from arrival, so the wait for a worker is part of it. */
+  @Test
+  public void aQueuedQueryPastTheTimeoutIsAnsweredWith408() throws Exception {
+    setComplexPoolEnabled(false);
+    setSlowPageSize(1);
+    String nodeId = localNodeId(client());
+    setQueryTimeout("5s");
+    try {
+      busy.add(startSync(SLOW_QUERY));
+      awaitPoolBusy(client(), nodeId, WORKER_POOL, 1, 0);
+      CompletableFuture<Response> queued = new CompletableFuture<>();
+      long start = System.nanoTime();
+      busy.add(startSync(SLOW_QUERY, queued));
+
+      ExecutionException failure =
+          Assert.assertThrows(ExecutionException.class, () -> queued.get(30, TimeUnit.SECONDS));
+
+      long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+      ResponseException e = (ResponseException) failure.getCause();
+      Assert.assertEquals(408, e.getResponse().getStatusLine().getStatusCode());
+      // With a timeout per worker, it would start after the first one's 5 s and run 5 s more.
+      Assert.assertTrue("answered after " + tookMillis + " ms", tookMillis < 8_000);
+    } finally {
+      setQueryTimeout(null);
+    }
+  }
+
+  /**
+   * How many documents one search of the slow query reads. With one, the query holds its worker
+   * well past the timeouts here on a fast host too.
+   */
+  private void setSlowPageSize(int documents) throws IOException {
+    Request request = new Request("PUT", "/" + SLOW_INDEX + "/_settings");
+    request.setJsonEntity("{\"index.max_result_window\":" + documents + "}");
+    client().performRequest(request);
+  }
+
+  private void setQueryTimeout(String timeout) throws IOException {
+    Request request = new Request("PUT", "/_cluster/settings");
+    request.setJsonEntity(
+        new JSONObject()
+            .put(
+                "transient",
+                new JSONObject()
+                    .put("plugins.ppl.query.timeout", timeout == null ? JSONObject.NULL : timeout))
+            .toString());
+    client().performRequest(request);
+  }
+
+  private Set<String> pplTaskIds() throws IOException {
+    JSONObject nodes =
+        new JSONObject(
+                getResponseBody(
+                    client()
+                        .performRequest(
+                            new Request("GET", "/_tasks?actions=" + PPLQueryAction.NAME)),
+                    true))
+            .getJSONObject("nodes");
+    Set<String> ids = new HashSet<>();
+    for (String node : nodes.keySet()) {
+      ids.addAll(nodes.getJSONObject(node).getJSONObject("tasks").keySet());
+    }
+    return ids;
+  }
+
   private void assertSyncRefusedBy(String pool) {
     ResponseException e =
         Assert.assertThrows(
@@ -172,6 +278,11 @@ public class WorkerPoolSaturationIT extends PPLIntegTestCase {
 
   /** Starts a sync query without waiting for it. */
   private Cancellable startSync(String query) {
+    return startSync(query, new CompletableFuture<>());
+  }
+
+  /** Starts a sync query; {@code answer} completes with its answer. */
+  private Cancellable startSync(String query, CompletableFuture<Response> answer) {
     Request request = new Request("POST", "/_plugins/_ppl");
     request.setJsonEntity(new JSONObject().put("query", query).toString());
     return client()
@@ -179,10 +290,14 @@ public class WorkerPoolSaturationIT extends PPLIntegTestCase {
             request,
             new ResponseListener() {
               @Override
-              public void onSuccess(Response response) {}
+              public void onSuccess(Response response) {
+                answer.complete(response);
+              }
 
               @Override
-              public void onFailure(Exception exception) {}
+              public void onFailure(Exception exception) {
+                answer.completeExceptionally(exception);
+              }
             });
   }
 

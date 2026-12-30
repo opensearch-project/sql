@@ -5,6 +5,7 @@
 
 package org.opensearch.sql.executor;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -454,11 +455,22 @@ public class QueryService {
           }
         });
 
-    try {
-      latch.await();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      listener.onFailure(new RuntimeException("Interrupted while waiting for query execution", e));
+    if (cancellation.hasRequestTimeout()) {
+      // The query may run on another pool. A cancel interrupts this thread but does not end the
+      // wait, so the query is answered once that pool's thread stops, and its task covers the work.
+      Uninterruptibles.awaitUninterruptibly(latch);
+    } else {
+      try {
+        latch.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        listener.onFailure(
+            new RuntimeException("Interrupted while waiting for query execution", e));
+        return;
+      }
+    }
+    // A query that failed is reported through the listener, which keeps the stage it failed in.
+    if (errorRef.get() == null && failIfCancelled(cancellation, listener)) {
       return;
     }
 

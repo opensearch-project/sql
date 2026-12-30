@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.apache.calcite.rel.RelNode;
@@ -24,12 +25,15 @@ import org.opensearch.action.admin.cluster.node.tasks.cancel.CancelTasksRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.action.support.HandledTransportAction;
+import org.opensearch.action.support.TimeoutTaskCancellationUtility;
 import org.opensearch.analytics.exec.QueryPlanExecutor;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Guice;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.inject.Injector;
 import org.opensearch.common.inject.ModulesBuilder;
+import org.opensearch.common.lease.Releasable;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.tasks.TaskId;
@@ -40,6 +44,7 @@ import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.datasources.service.DataSourceServiceImpl;
 import org.opensearch.sql.executor.AnalyzeResponse;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.job.OpenSearchQueryJobService;
@@ -57,6 +62,7 @@ import org.opensearch.sql.monitor.profile.ProfileScope;
 import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
+import org.opensearch.sql.opensearch.executor.QueryTimeoutException;
 import org.opensearch.sql.opensearch.executor.TaskManagerProvider;
 import org.opensearch.sql.opensearch.executor.TaskQueryCancellation;
 import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
@@ -289,6 +295,8 @@ public class TransportPPLQueryAction
     // the recorded route reads it, but it wraps every route here so that a failure thrown into the
     // catch below still marks the task failed.
     clearingListener = queryInsights.recordCompletion(clearingListener, pplQueryTask);
+    // What answers the query; on the sync Lucene route it also times the query out (below).
+    ActionListener<TransportPPLQueryResponse> answer = clearingListener;
 
     try {
       // Route to analytics engine for non-Lucene (e.g., Parquet-backed) indices.
@@ -328,17 +336,24 @@ public class TransportPPLQueryAction
       Consumer<QueryInsightsMetadata> metadataSink =
           tracingSink.andThen(queryInsights.sink(pplQueryTask, transformedRequest.getRequest()));
       PPLService pplService = injector.getInstance(PPLService.class);
+      boolean async =
+          !transformedRequest.isExplainRequest()
+              && !transformedRequest.analyze()
+              && transformedRequest.shouldRunAsync();
+      if (!async && task instanceof CancellableTask cancellableTask) {
+        answer = timeOutWithRequestTimeout(cancellableTask, transformedRequest, clearingListener);
+      }
       if (transformedRequest.isExplainRequest()) {
         pplService.explain(
             transformedRequest,
-            createExplainResponseListener(transformedRequest, clearingListener),
+            createExplainResponseListener(transformedRequest, answer),
             metadataSink);
       } else if (transformedRequest.analyze()) {
         pplService.analyze(
             transformedRequest,
-            createAnalyzeResponseListener(transformedRequest, clearingListener),
+            createAnalyzeResponseListener(transformedRequest, answer),
             metadataSink);
-      } else if (transformedRequest.shouldRunAsync()) {
+      } else if (async) {
         // Async submission answers RUNNING and the query outlives this task, so the task's
         // completion is not the query's end: a record stamped from it would carry near-zero
         // latency and reference child searches that have not run yet. Left out of Top N until the
@@ -351,20 +366,87 @@ public class TransportPPLQueryAction
         trackEngineThreads(pplQueryTask);
         queryInsights.runRecorded(
             pplQueryTask,
-            clearingListener,
+            answer,
             callerListener ->
                 executePplQuery(pplService, transformedRequest, callerListener, metadataSink));
       } else {
         // Tracked without Query Insights recording too: _tasks and Live Queries read the task.
         trackEngineThreads(pplQueryTask);
-        executePplQuery(pplService, transformedRequest, clearingListener, metadataSink);
+        executePplQuery(pplService, transformedRequest, answer, metadataSink);
       }
     } catch (Exception e) {
-      clearingListener.onFailure(e);
+      answer.onFailure(e);
     } finally {
       spanScope.close();
       // Clear the task in case an early return/throw skipped submit() and left it on this thread.
       OpenSearchQueryManager.clearCancellableTask();
+    }
+  }
+
+  /**
+   * Times the query out with OpenSearch's request timeout ({@link #answerIdleOnCancel}). The query
+   * then needs no timer of its own: its threads work on it in {@link
+   * TaskQueryCancellation#enterThread} scopes, where the cancel interrupts them.
+   */
+  private ActionListener<TransportPPLQueryResponse> timeOutWithRequestTimeout(
+      CancellableTask task,
+      PPLQueryRequest request,
+      ActionListener<TransportPPLQueryResponse> listener) {
+    TimeValue timeout = pluginSettingsRef.getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT);
+    TaskQueryCancellation cancellation = new TaskQueryCancellation(task, timeout);
+    request.cancellation(cancellation);
+    return answerIdleOnCancel(clientRef, task, timeout, cancellation, listener);
+  }
+
+  /**
+   * Cancels {@code task} once {@code timeout} has passed since now, through the tasks API, which
+   * also cancels the searches it started, as a search's {@code cancel_after_time_interval} does.
+   *
+   * <p>The query's own thread answers when it stops, as a search does, so the task lasts as long as
+   * the work. A cancel answers only a query that no worker thread works on ({@link
+   * TaskQueryCancellation#isIdle}): one that waits in a queue for a worker, or one still parsing on
+   * the request thread, which stops at its next check. That answer is {@link
+   * QueryCancellation#failureReport} with no stage, location or context. It goes out on the generic
+   * pool, not on the thread that cancels, unless that pool refuses it.
+   *
+   * <p>Returns the listener the query answers through. It answers once: what comes after the first
+   * answer is dropped. Either answer goes through {@code listener} in this thread's context, and
+   * cancels the timer.
+   */
+  static <T> ActionListener<T> answerIdleOnCancel(
+      NodeClient client,
+      CancellableTask task,
+      TimeValue timeout,
+      TaskQueryCancellation cancellation,
+      ActionListener<T> listener) {
+    ActionListener<T> timed =
+        TimeoutTaskCancellationUtility.wrapWithCancellationListener(
+            client, task, null, timeout, listener, e -> {});
+    // An idle query is answered on another thread, so restore this request's context there.
+    ActionListener<T> once =
+        ActionListener.notifyOnce(
+            ContextPreservingActionListener.wrapPreservingContext(
+                timed, client.threadPool().getThreadContext()));
+    // Runs at once if the task is already cancelled.
+    Releasable registration =
+        task.addOnCancelledCallback(
+            () -> {
+              if (cancellation.failure() instanceof QueryTimeoutException) {
+                LOG.warn("PPL query timed out after {}. Stopping the query.", timeout);
+              }
+              if (cancellation.isIdle()) {
+                answerOnGenericPool(client, () -> once.onFailure(cancellation.failureReport(null)));
+              }
+            });
+    return ActionListener.runBefore(once, registration::close);
+  }
+
+  /** Runs {@code answer} on the generic pool, or here if the pool refuses it. */
+  private static void answerOnGenericPool(NodeClient client, Runnable answer) {
+    try {
+      client.threadPool().generic().execute(answer);
+    } catch (RejectedExecutionException e) {
+      answer.run();
     }
   }
 
