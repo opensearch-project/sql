@@ -22,6 +22,7 @@ import org.opensearch.sql.monitor.ResourceMonitor;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
+import org.opensearch.sql.opensearch.request.OpenSearchQueryRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.response.OpenSearchResponse;
 import org.opensearch.tasks.CancellableTask;
@@ -217,12 +218,26 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
     }
   }
 
+  /** Starts a nested cleanup scope for one query execution on this thread. */
+  public static void openScope() {
+    OpenSearchIndexEnumerators.enter();
+  }
+
   /**
-   * Closes every index enumerator still open on this thread. Used when a query fails before Calcite
-   * can close the scans it opened.
+   * Closes every index enumerator still open in the current query scope. Used when a query fails
+   * before Calcite can close the scans it opened.
    */
   public static void closeOpen() {
-    OpenSearchIndexEnumerators.closeAll();
+    OpenSearchIndexEnumerators.closeCurrent();
+  }
+
+  /** PIT id of this scan, or {@code null} when the request has none or is already closed. */
+  @Nullable
+  String pitId() {
+    if (request instanceof OpenSearchQueryRequest queryRequest) {
+      return queryRequest.getPitId();
+    }
+    return null;
   }
 
   @Override

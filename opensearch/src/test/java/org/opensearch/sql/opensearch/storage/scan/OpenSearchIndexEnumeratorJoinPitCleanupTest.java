@@ -6,7 +6,9 @@
 package org.opensearch.sql.opensearch.storage.scan;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +21,7 @@ import org.apache.calcite.linq4j.Enumerable;
 import org.apache.calcite.linq4j.EnumerableDefaults;
 import org.apache.calcite.linq4j.Enumerator;
 import org.apache.calcite.linq4j.JoinType;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.opensearch.sql.data.model.ExprValueUtils;
@@ -53,6 +56,11 @@ class OpenSearchIndexEnumeratorJoinPitCleanupTest {
     rightRequest = mock(OpenSearchQueryRequest.class);
   }
 
+  @AfterEach
+  void closeLeftoverScopes() {
+    OpenSearchIndexEnumerator.closeOpen();
+  }
+
   @Test
   void mergeJoinClosesLeftPitWhenLeftFirstSearchFails() {
     when(client.search(leftRequest, null)).thenThrow(new RuntimeException("left search failed"));
@@ -75,6 +83,83 @@ class OpenSearchIndexEnumeratorJoinPitCleanupTest {
     verify(client).forceCleanup(rightRequest);
   }
 
+  @Test
+  void errorAboveScanReleasesPitWhenQueryScopeEnds() {
+    OpenSearchResponse leftResponse = response(1);
+    when(client.search(leftRequest, null)).thenReturn(leftResponse);
+    OpenSearchIndexEnumerator.openScope();
+    OpenSearchIndexEnumerator scan = newScan(leftRequest);
+
+    scan.moveNext();
+    // A where clause above head can overflow after the scan has already returned rows.
+    assertThrows(ArithmeticException.class, () -> overflowAboveScan());
+
+    verify(client, never()).forceCleanup(leftRequest);
+    OpenSearchIndexEnumerator.closeOpen();
+    verify(client).forceCleanup(leftRequest);
+  }
+
+  @Test
+  void innerScopeDoesNotCloseOuterScan() {
+    OpenSearchResponse leftResponse = response(1);
+    OpenSearchResponse rightResponse = response(1);
+    when(client.search(leftRequest, null)).thenReturn(leftResponse);
+    when(client.search(rightRequest, null)).thenReturn(rightResponse);
+
+    OpenSearchIndexEnumerator.openScope();
+    OpenSearchIndexEnumerator outer = newScan(leftRequest);
+    outer.moveNext();
+
+    OpenSearchIndexEnumerator.openScope();
+    OpenSearchIndexEnumerator inner = newScan(rightRequest);
+    inner.moveNext();
+    OpenSearchIndexEnumerator.closeOpen();
+
+    verify(client).forceCleanup(rightRequest);
+    verify(client, never()).forceCleanup(leftRequest);
+
+    outer.moveNext();
+    OpenSearchIndexEnumerator.closeOpen();
+    verify(client).forceCleanup(leftRequest);
+  }
+
+  @Test
+  void failedPitDeleteDoesNotStopCleanupOfTheOtherScan() {
+    OpenSearchResponse leftResponse = response(1);
+    when(client.search(leftRequest, null)).thenReturn(leftResponse);
+    when(((OpenSearchQueryRequest) leftRequest).getPitId()).thenReturn("left-pit");
+    doThrow(new IllegalStateException("delete failed")).when(client).forceCleanup(leftRequest);
+    when(client.search(rightRequest, null)).thenThrow(new RuntimeException("right search failed"));
+
+    assertThrows(RuntimeException.class, () -> mergeJoin().enumerator());
+
+    verify(client).forceCleanup(leftRequest);
+    verify(client).forceCleanup(rightRequest);
+  }
+
+  @Test
+  void currentFailureClosesTheScan() {
+    OpenSearchIndexEnumerator scan = newScan(leftRequest);
+
+    assertThrows(RuntimeException.class, scan::current);
+
+    verify(client).forceCleanup(leftRequest);
+  }
+
+  @Test
+  void resetFailureClosesTheScan() {
+    when(client.search(leftRequest, null)).thenThrow(new RuntimeException("reset search failed"));
+    OpenSearchIndexEnumerator scan = newScan(leftRequest);
+
+    assertThrows(RuntimeException.class, scan::reset);
+
+    verify(client).forceCleanup(leftRequest);
+  }
+
+  private static void overflowAboveScan() {
+    throw new ArithmeticException("long overflow");
+  }
+
   private Enumerable<Object> mergeJoin() {
     return EnumerableDefaults.mergeJoin(
         enumerable(leftRequest),
@@ -90,10 +175,14 @@ class OpenSearchIndexEnumeratorJoinPitCleanupTest {
     return new AbstractEnumerable<>() {
       @Override
       public Enumerator<Object> enumerator() {
-        return new OpenSearchIndexEnumerator(
-            client, List.of("id", "value"), 10, 10, 10, request, monitor, null);
+        return newScan(request);
       }
     };
+  }
+
+  private OpenSearchIndexEnumerator newScan(OpenSearchRequest request) {
+    return new OpenSearchIndexEnumerator(
+        client, List.of("id", "value"), 10, 10, 10, request, monitor, null);
   }
 
   private static OpenSearchResponse response(int rows) {

@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
+import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.sql.type.SqlTypeName;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.sql.calcite.CalcitePlanContext;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.data.model.ExprValue;
@@ -59,6 +61,7 @@ import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.protector.OpenSearchExecutionProtector;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequestBuilder;
+import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexEnumerator;
 import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexScan;
 import org.opensearch.sql.planner.SerializablePlan;
 import org.opensearch.sql.planner.physical.PhysicalPlan;
@@ -378,6 +381,36 @@ class OpenSearchExecutionEngineTest {
 
     assertEquals(3, consumed.get());
     assertTrue(tracker.partialRows().snapshot().isEmpty());
+  }
+
+  @Test
+  void execute_closes_open_scans_when_an_error_is_raised_above_the_scan() {
+    RelNode rel = mock(RelNode.class);
+    CalcitePlanContext context = mock(CalcitePlanContext.class);
+    OpenSearchExecutionEngine engine =
+        new OpenSearchExecutionEngine(client, protector, new PlanSerializer(null));
+
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            engine.execute(
+                rel,
+                context,
+                new ResponseListener<>() {
+                  @Override
+                  public void onResponse(QueryResponse response) {
+                    fail("Query should fail before returning rows");
+                  }
+
+                  @Override
+                  public void onFailure(Exception e) {
+                    fail("The engine reports this failure by throwing", e);
+                  }
+                }));
+
+    // The failed execution must leave no query scope behind for the next query on this thread.
+    OpenSearchIndexEnumerator.openScope();
+    OpenSearchIndexEnumerator.closeOpen();
   }
 
   @Test

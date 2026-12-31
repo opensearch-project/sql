@@ -323,6 +323,7 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
       RelNode rel, CalcitePlanContext context, ResponseListener<QueryResponse> listener) {
     client.schedule(
         () -> {
+          OpenSearchIndexEnumerator.openScope();
           try {
             try (PreparedStatement statement = OpenSearchRelRunners.run(context, rel)) {
               QueryResponse response;
@@ -350,8 +351,8 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
               throw new RuntimeException(e);
             }
           } finally {
-            // A failed join can leave scans that Calcite never received and therefore never
-            // closed. Delete any PIT those scans still hold.
+            // A failed join, or an error above a scan, can leave scans that Calcite never
+            // closed. Delete any PIT those scans still hold. Only this query's scope is closed.
             OpenSearchIndexEnumerator.closeOpen();
           }
         });
