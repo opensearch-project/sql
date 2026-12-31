@@ -22,6 +22,7 @@ import org.opensearch.sql.monitor.ResourceMonitor;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
+import org.opensearch.sql.opensearch.request.OpenSearchQueryRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.response.OpenSearchResponse;
 import org.opensearch.tasks.CancellableTask;
@@ -101,6 +102,7 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
         new BackgroundSearchScanner(client, maxResultWindow, queryBucketSize, progress);
     this.bgScanner.startScanning(request);
     this.cancellableTask = OpenSearchQueryManager.getCancellableTask();
+    OpenSearchIndexEnumerators.register(this);
   }
 
   /** The cells {@link #current()} would return for each row of a response, up to the limit. */
@@ -120,13 +122,18 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
 
   @Override
   public Object current() {
-    /* In Calcite enumerable operators, row of single column will be optimized to a scalar value.
-     * See {@link PhysTypeImpl}
-     */
-    if (fields.size() == 1) {
-      return resolveForCalcite(current, fields.getFirst());
+    try {
+      /* In Calcite enumerable operators, row of single column will be optimized to a scalar value.
+       * See {@link PhysTypeImpl}
+       */
+      if (fields.size() == 1) {
+        return resolveForCalcite(current, fields.getFirst());
+      }
+      return cellsOf(current);
+    } catch (RuntimeException | Error e) {
+      closeOpen();
+      throw e;
     }
-    return cellsOf(current);
   }
 
   private Object[] cellsOf(ExprValue value) {
@@ -143,6 +150,17 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
 
   @Override
   public boolean moveNext() {
+    try {
+      return advance();
+    } catch (RuntimeException | Error e) {
+      // close() is the only place that deletes the PIT. If this call throws, Calcite may never
+      // receive an enumerator it can close, so close every scan this query opened.
+      closeOpen();
+      throw e;
+    }
+  }
+
+  private boolean advance() {
     if (queryCount >= maxResponseSize) {
       markComplete();
       return false;
@@ -187,12 +205,39 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
 
   @Override
   public void reset() {
-    if (progress != null) {
-      progress.start(maxResponseSize);
+    try {
+      if (progress != null) {
+        progress.start(maxResponseSize);
+      }
+      bgScanner.reset(request);
+      iterator = bgScanner.fetchNextBatch(request).iterator();
+      queryCount = 0;
+    } catch (RuntimeException | Error e) {
+      closeOpen();
+      throw e;
     }
-    bgScanner.reset(request);
-    iterator = bgScanner.fetchNextBatch(request).iterator();
-    queryCount = 0;
+  }
+
+  /** Starts a nested cleanup scope for one query execution on this thread. */
+  public static void openScope() {
+    OpenSearchIndexEnumerators.enter();
+  }
+
+  /**
+   * Closes every index enumerator still open in the current query scope. Used when a query fails
+   * before Calcite can close the scans it opened.
+   */
+  public static void closeOpen() {
+    OpenSearchIndexEnumerators.closeCurrent();
+  }
+
+  /** PIT id of this scan, or {@code null} when the request has none or is already closed. */
+  @Nullable
+  String pitId() {
+    if (request instanceof OpenSearchQueryRequest queryRequest) {
+      return queryRequest.getPitId();
+    }
+    return null;
   }
 
   @Override
@@ -200,10 +245,16 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
     // Not marked complete: failing and fallback queries close their scans too.
     iterator = Collections.emptyIterator();
     queryCount = 0;
-    bgScanner.close();
-    if (request != null) {
-      client.forceCleanup(request);
-      request = null;
+    try {
+      if (bgScanner != null) {
+        bgScanner.close();
+      }
+      if (request != null) {
+        client.forceCleanup(request);
+        request = null;
+      }
+    } finally {
+      OpenSearchIndexEnumerators.unregister(this);
     }
   }
 }

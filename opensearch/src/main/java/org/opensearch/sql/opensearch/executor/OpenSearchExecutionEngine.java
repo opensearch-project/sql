@@ -62,6 +62,7 @@ import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.protector.ExecutionProtector;
 import org.opensearch.sql.opensearch.functions.DistinctCountApproxAggFunction;
 import org.opensearch.sql.opensearch.functions.GeoIpFunction;
+import org.opensearch.sql.opensearch.storage.scan.OpenSearchIndexEnumerator;
 import org.opensearch.sql.planner.physical.PhysicalPlan;
 import org.opensearch.sql.protocol.response.format.Format;
 import org.opensearch.sql.storage.TableScanOperator;
@@ -322,30 +323,37 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
       RelNode rel, CalcitePlanContext context, ResponseListener<QueryResponse> listener) {
     client.schedule(
         () -> {
-          try (PreparedStatement statement = OpenSearchRelRunners.run(context, rel)) {
-            QueryResponse response;
-            try (ProfileScope executePhase = ProfileScope.open(MetricName.EXECUTE)) {
-              ResultSet result = statement.executeQuery();
-              response =
-                  buildResultSet(result, rel.getRowType(), context.sysLimit.querySizeLimit());
+          OpenSearchIndexEnumerator.openScope();
+          try {
+            try (PreparedStatement statement = OpenSearchRelRunners.run(context, rel)) {
+              QueryResponse response;
+              try (ProfileScope executePhase = ProfileScope.open(MetricName.EXECUTE)) {
+                ResultSet result = statement.executeQuery();
+                response =
+                    buildResultSet(result, rel.getRowType(), context.sysLimit.querySizeLimit());
+              }
+              listener.onResponse(response);
+            } catch (SQLException e) {
+              if (isPitContextLimitReached(e)) {
+                // reason (title) comes from the wrapped cause's message; keep it short and put the
+                // explanation and remedy in details.
+                ResourceLimitExceededException pitException =
+                    new ResourceLimitExceededException(
+                        "Too many open Point-In-Time (PIT) contexts on this node.", e);
+                throw ErrorReport.wrap(pitException)
+                    .code(ErrorCode.RESOURCE_LIMIT_EXCEEDED)
+                    .details(
+                        "This query opened a Point-In-Time (PIT) context on each shard and reached"
+                            + " the limit set by [search.max_open_pit_context]. Increase that"
+                            + " setting.")
+                    .build();
+              }
+              throw new RuntimeException(e);
             }
-            listener.onResponse(response);
-          } catch (SQLException e) {
-            if (isPitContextLimitReached(e)) {
-              // reason (title) comes from the wrapped cause's message; keep it short and put the
-              // explanation and remedy in details.
-              ResourceLimitExceededException pitException =
-                  new ResourceLimitExceededException(
-                      "Too many open Point-In-Time (PIT) contexts on this node.", e);
-              throw ErrorReport.wrap(pitException)
-                  .code(ErrorCode.RESOURCE_LIMIT_EXCEEDED)
-                  .details(
-                      "This query opened a Point-In-Time (PIT) context on each shard and reached"
-                          + " the limit set by [search.max_open_pit_context]. Increase that"
-                          + " setting.")
-                  .build();
-            }
-            throw new RuntimeException(e);
+          } finally {
+            // A failed join, or an error above a scan, can leave scans that Calcite never
+            // closed. Delete any PIT those scans still hold. Only this query's scope is closed.
+            OpenSearchIndexEnumerator.closeOpen();
           }
         });
   }
