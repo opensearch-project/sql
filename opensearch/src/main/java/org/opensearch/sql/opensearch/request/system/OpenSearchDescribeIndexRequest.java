@@ -96,10 +96,15 @@ public class OpenSearchDescribeIndexRequest implements OpenSearchSystemRequest {
    *
    * @return mapping of field and type.
    */
-  // TODO possible collision if two indices have fields with the same name and different mappings
   public Map<String, OpenSearchDataType> getFieldTypes() {
+    return mergeFieldTypes(client.getIndexMappings(indexName.getIndexNames()));
+  }
+
+  /** Merge the field types from the concrete indices resolved for a request. */
+  // TODO possible collision if two indices have fields with the same name and different mappings
+  public static Map<String, OpenSearchDataType> mergeFieldTypes(
+      Map<String, IndexMapping> indexMappings) {
     Map<String, OpenSearchDataType> fieldTypes = new HashMap<>();
-    Map<String, IndexMapping> indexMappings = client.getIndexMappings(indexName.getIndexNames());
     if (indexMappings.size() <= 1) {
       for (IndexMapping indexMapping : indexMappings.values()) {
         fieldTypes.putAll(indexMapping.getFieldMappings());

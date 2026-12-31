@@ -1,0 +1,40 @@
+# Issue #6006: only one of the indices maps the sort field.
+setup:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled: true
+  - do:
+      bulk:
+        refresh: true
+        body:
+          - '{"index":{"_index":"issue6006-a"}}'
+          - '{"id":1,"latency":1.5}'
+          - '{"index":{"_index":"issue6006-b"}}'
+          - '{"id":2}'
+
+---
+teardown:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled: null
+  - do:
+      indices.delete:
+        index: "issue6006-a,issue6006-b"
+        ignore_unavailable: true
+
+---
+"Sort keeps rows from an index without the sort field":
+  - skip:
+      features:
+        - headers
+  - do:
+      headers:
+        Content-Type: 'application/json'
+      ppl:
+        body:
+          query: source=issue6006-* | sort latency | head 10 | fields id, latency
+  - match: { datarows: [[2, null], [1, 1.5]] }
