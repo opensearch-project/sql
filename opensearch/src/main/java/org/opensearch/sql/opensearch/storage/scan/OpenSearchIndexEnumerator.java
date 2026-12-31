@@ -75,14 +75,11 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
       OpenSearchRequest request,
       ResourceMonitor monitor,
       @Nullable SourceProgress progress) {
-    org.opensearch.sql.monitor.ResourceStatus status = monitor.getStatus();
-    if (!status.isHealthy()) {
-      throw new NonFallbackCalciteException(
-          String.format(
-              "Insufficient resources to start query: %s. "
-                  + "To increase the limit, adjust the 'plugins.query.memory_limit' setting "
-                  + "(default: 85%%).",
-              status.getFormattedDescription()));
+    try {
+      checkMemory(monitor);
+    } catch (NonFallbackCalciteException refused) {
+      release(client, request, refused);
+      throw refused;
     }
 
     this.fields = fields;
@@ -99,8 +96,43 @@ public class OpenSearchIndexEnumerator implements Enumerator<Object> {
     }
     this.bgScanner =
         new BackgroundSearchScanner(client, maxResultWindow, queryBucketSize, progress);
-    this.bgScanner.startScanning(request);
+    try {
+      this.bgScanner.startScanning(request);
+    } catch (RuntimeException refused) {
+      // The background pool did not take the first fetch.
+      release(client, request, refused);
+      throw refused;
+    }
     this.cancellableTask = OpenSearchQueryManager.getCancellableTask();
+  }
+
+  /**
+   * Refuses a scan there is not enough memory to start. Callers check before they build the
+   * request, since building it opens a PIT on every shard.
+   */
+  static void checkMemory(ResourceMonitor monitor) {
+    org.opensearch.sql.monitor.ResourceStatus status = monitor.getStatus();
+    if (!status.isHealthy()) {
+      throw new NonFallbackCalciteException(
+          String.format(
+              "Insufficient resources to start query: %s. "
+                  + "To increase the limit, adjust the 'plugins.query.memory_limit' setting "
+                  + "(default: 85%%).",
+              status.getFormattedDescription()));
+    }
+  }
+
+  /**
+   * Frees the request's PIT when the scan cannot start: the PIT is already open, and no enumerator
+   * will exist to close it.
+   */
+  private static void release(
+      OpenSearchClient client, OpenSearchRequest request, RuntimeException failure) {
+    try {
+      client.forceCleanup(request);
+    } catch (RuntimeException cleanup) {
+      failure.addSuppressed(cleanup);
+    }
   }
 
   /** The cells {@link #current()} would return for each row of a response, up to the limit. */

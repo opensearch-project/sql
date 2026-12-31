@@ -103,6 +103,7 @@ import org.apache.calcite.sql2rel.SqlRexConvertletTable;
 import org.apache.calcite.sql2rel.SqlToRelConverter;
 import org.apache.calcite.tools.FrameworkConfig;
 import org.apache.calcite.tools.Frameworks;
+import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
 import org.apache.calcite.tools.RelRunner;
@@ -110,6 +111,9 @@ import org.apache.calcite.util.Holder;
 import org.apache.calcite.util.Util;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.opensearch.sql.calcite.CalcitePlanContext;
+import org.opensearch.sql.calcite.plan.CheckedPrograms;
+import org.opensearch.sql.calcite.plan.CheckedRexBuilder;
+import org.opensearch.sql.calcite.plan.PlanningCheckpoints;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesFactory;
@@ -120,6 +124,7 @@ import org.opensearch.sql.calcite.plan.rule.PPLSimplifyDedupRule;
 import org.opensearch.sql.calcite.profile.PlanProfileBuilder;
 import org.opensearch.sql.common.error.ErrorCode;
 import org.opensearch.sql.common.error.ErrorReport;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.expression.function.PPLBuiltinOperators;
 import org.opensearch.sql.monitor.profile.MetricName;
 import org.opensearch.sql.monitor.profile.ProfileContext;
@@ -155,7 +160,8 @@ public class CalciteToolsHelper {
           config.getTypeSystem().getClass().getName());
     }
     try {
-      return new OpenSearchDriver().connect("jdbc:calcite:", info, null, typeFactory);
+      return new OpenSearchDriver(PlanningCheckpoints.cancellationOf(config.getContext()))
+          .connect("jdbc:calcite:", info, null, typeFactory);
     } catch (SQLException e) {
       throw new RuntimeException(e);
     }
@@ -185,13 +191,25 @@ public class CalciteToolsHelper {
       }
       final CalciteServerStatement statement =
           connection.createStatement().unwrap(CalciteServerStatement.class);
-      return new OpenSearchPrepareImpl().perform(statement, config, typeFactory, action);
+      return new OpenSearchPrepareImpl(PlanningCheckpoints.cancellationOf(config.getContext()))
+          .perform(statement, config, typeFactory, action);
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
   }
 
   public static class OpenSearchDriver extends Driver {
+
+    /** The cancellation of the one query this driver's connection plans. */
+    private final QueryCancellation cancellation;
+
+    public OpenSearchDriver() {
+      this(QueryCancellation.NONE);
+    }
+
+    public OpenSearchDriver(QueryCancellation cancellation) {
+      this.cancellation = cancellation;
+    }
 
     public Connection connect(
         String url, Properties info, CalciteSchema rootSchema, JavaTypeFactory typeFactory)
@@ -212,7 +230,7 @@ public class CalciteToolsHelper {
       if (prepareFactory != null) {
         return prepareFactory.get();
       }
-      return new OpenSearchPrepareImpl();
+      return new OpenSearchPrepareImpl(cancellation);
     }
   }
 
@@ -294,6 +312,21 @@ public class CalciteToolsHelper {
   }
 
   public static class OpenSearchPrepareImpl extends CalcitePrepareImpl {
+
+    /**
+     * The cancellation of the query this prepares. It goes into the context of every planner this
+     * creates, so planner code finds it there, and into the field references of its clusters.
+     */
+    private final QueryCancellation cancellation;
+
+    public OpenSearchPrepareImpl() {
+      this(QueryCancellation.NONE);
+    }
+
+    public OpenSearchPrepareImpl(QueryCancellation cancellation) {
+      this.cancellation = cancellation;
+    }
+
     /**
      * Similar to {@link CalcitePrepareImpl#perform(CalciteServerStatement, FrameworkConfig,
      * Frameworks.BasePrepareAction)}, but with a custom typeFactory.
@@ -312,7 +345,7 @@ public class CalciteToolsHelper {
       CalciteCatalogReader catalogReader =
           new CalciteCatalogReader(
               schema.root(), schema.path(null), typeFactory, prepareContext.config());
-      final RexBuilder rexBuilder = new RexBuilder(typeFactory);
+      final RexBuilder rexBuilder = CheckedRexBuilder.create(typeFactory, cancellation);
       final RelOptPlanner planner =
           createPlanner(
               prepareContext, Contexts.of(prepareContext.config()), config.getCostFactory());
@@ -335,8 +368,13 @@ public class CalciteToolsHelper {
       org.apache.calcite.plan.Context context =
           RuleCallLimit.withCancelFlag(
               externalContext != null ? externalContext : Contexts.of(prepareContext.config()));
+      if (cancellation != QueryCancellation.NONE) {
+        context = Contexts.chain(context, Contexts.of(cancellation));
+      }
       RelOptPlanner planner = super.createPlanner(prepareContext, context, costFactory);
       RuleCallLimit.attach(planner);
+      // A cancelled query stops before the next rule.
+      PlanningCheckpoints.checkBeforeEveryRule(planner, cancellation);
       EmptyValuesRules.register(planner);
       // Expand distinct aggregates with joins, not GROUPING SETS. The GROUPING() call that the
       // grouping-sets form adds breaks other rules (PPLAggGroupMergeRule drops the sets;
@@ -391,7 +429,7 @@ public class CalciteToolsHelper {
           typeFactory,
           context.getRootSchema(),
           prefer,
-          createCluster(planner, new RexBuilder(typeFactory)),
+          createCluster(planner, CheckedRexBuilder.create(typeFactory, cancellation)),
           resultConvention,
           createConvertletTable());
     }
@@ -429,8 +467,25 @@ public class CalciteToolsHelper {
       this.cluster = cluster;
     }
 
+    /**
+     * For a query that can be cancelled, Calcite's standard optimization program, checking the
+     * cancellation between its steps and inside its trim and calc steps. Otherwise, and for a
+     * program a test sets through {@code Hook.PROGRAM}, the program is Calcite's.
+     */
+    @Override
+    protected Program getProgram() {
+      if (PlanningCheckpoints.cancellationOf(planner) == QueryCancellation.NONE) {
+        return super.getProgram();
+      }
+      final Holder<@Nullable Program> holder = Holder.empty();
+      Hook.PROGRAM.run(holder);
+      Program hooked = holder.get();
+      return hooked != null ? hooked : CheckedPrograms.standard();
+    }
+
     @Override
     protected PreparedResult implement(RelRoot root) {
+      PlanningCheckpoints.cancellationOf(planner).checkCancelled();
       ProfileContext profileContext = QueryProfiling.current();
       if (profileContext.isEnabled()) {
         PlanProfileBuilder.ProfilePlan plan = PlanProfileBuilder.profile(root.rel);
@@ -745,10 +800,14 @@ public class CalciteToolsHelper {
           .build();
 
   public static RelNode optimize(RelNode plan, CalcitePlanContext context) {
-    Util.discard(context);
     HepPlanner planner = new HepPlanner(HEP_PROGRAM);
+    PlanningCheckpoints.checkBeforeEveryRule(planner, cancellationOf(context));
     planner.setRoot(plan);
     return planner.findBestExp();
+  }
+
+  private static QueryCancellation cancellationOf(@Nullable CalcitePlanContext context) {
+    return context == null ? QueryCancellation.NONE : context.cancellation;
   }
 
   public static RelNode optimizeForAnalytics(RelNode plan, CalcitePlanContext context) {

@@ -6,10 +6,13 @@
 package org.opensearch.sql.executor.execution;
 
 import lombok.Getter;
+import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
 import org.opensearch.sql.ast.statement.ExplainMode;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryId;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.protocol.response.format.Format;
@@ -22,6 +25,11 @@ public abstract class AbstractPlan {
   @Getter private final QueryId queryId;
 
   @Getter protected final QueryType queryType;
+
+  /**
+   * Whether the query was cancelled; planning checks it. {@link QueryCancellation#NONE} if unset.
+   */
+  @Getter @Setter @NonNull private QueryCancellation cancellation = QueryCancellation.NONE;
 
   /** Start query execution. */
   public abstract void execute();

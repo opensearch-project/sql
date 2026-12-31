@@ -107,10 +107,12 @@ public class CalciteRexNodeVisitor extends AbstractNodeVisitor<RexNode, CalciteP
   private final CalciteRelNodeVisitor planVisitor;
 
   public RexNode analyze(UnresolvedExpression unresolved, CalcitePlanContext context) {
+    context.cancellation.checkCancelled();
     return unresolved.accept(this, context);
   }
 
   public List<RexNode> analyze(List<UnresolvedExpression> list, CalcitePlanContext context) {
+    context.cancellation.checkCancelled();
     return list.stream().map(u -> u.accept(this, context)).toList();
   }
 
