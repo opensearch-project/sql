@@ -27,10 +27,12 @@ import org.opensearch.sql.ast.expression.AggregateFunction;
 import org.opensearch.sql.ast.expression.Function;
 import org.opensearch.sql.ast.expression.UnresolvedExpression;
 import org.opensearch.sql.ast.tree.HighlightConfig;
+import org.opensearch.sql.calcite.plan.PlanningCheckpoints;
 import org.opensearch.sql.calcite.plan.RuleCallLimit;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper;
 import org.opensearch.sql.calcite.utils.CalciteToolsHelper.OpenSearchRelBuilder;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.executor.Warning;
 import org.opensearch.sql.expression.function.FunctionProperties;
@@ -48,8 +50,14 @@ public class CalcitePlanContext {
   /** Volcano rule call budget for this query; see {@link RuleCallLimit}. */
   public final RuleCallLimit.Scope ruleCallScope;
 
+  /** Whether this query was cancelled, from the context of {@link #config}. Shared by clones. */
+  public final QueryCancellation cancellation;
+
   /** This thread local variable is only used to skip script encoding in script pushdown. */
   public static final ThreadLocal<Boolean> skipEncoding = ThreadLocal.withInitial(() -> false);
+
+  /** Set while a plan is only captured for explain or analyze output, and not run. */
+  public static final ThreadLocal<Boolean> planOnly = ThreadLocal.withInitial(() -> false);
 
   /** When true, the execution engine strips all-null columns from the result (used by timewrap). */
   public static final ThreadLocal<Boolean> stripNullColumns = ThreadLocal.withInitial(() -> false);
@@ -148,6 +156,7 @@ public class CalcitePlanContext {
     this.config = config;
     this.sysLimit = sysLimit;
     this.queryType = queryType;
+    this.cancellation = PlanningCheckpoints.cancellationOf(config.getContext());
     this.connection = CalciteToolsHelper.connect(config, TYPE_FACTORY);
     this.ruleCallScope =
         RuleCallLimit.newScope(sysLimit == null ? null : sysLimit.ruleCallBudget());
@@ -171,6 +180,7 @@ public class CalcitePlanContext {
     this.queryType = parent.queryType;
     this.connection = parent.connection;
     this.ruleCallScope = parent.ruleCallScope;
+    this.cancellation = parent.cancellation;
     this.relBuilder = parent.relBuilder; // Share the same relBuilder
     this.rexBuilder = parent.rexBuilder; // Share the same rexBuilder
     this.functionProperties = parent.functionProperties;

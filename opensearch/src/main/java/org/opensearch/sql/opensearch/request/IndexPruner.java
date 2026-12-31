@@ -10,13 +10,18 @@ import static org.opensearch.action.search.SearchRequest.DEFAULT_INDICES_OPTIONS
 import java.util.Arrays;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
+import org.opensearch.action.ActionRequest;
 import org.opensearch.action.admin.indices.resolve.ResolveIndexAction;
 import org.opensearch.action.fieldcaps.FieldCapabilitiesRequest;
 import org.opensearch.common.regex.Regex;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
+import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest.IndexName;
+import org.opensearch.tasks.CancellableTask;
 import org.opensearch.transport.client.node.NodeClient;
 
 /**
@@ -65,8 +70,9 @@ public class IndexPruner {
     if (filter == null || filter instanceof MatchAllQueryBuilder) {
       return Result.unchanged(indexName);
     }
+    CancellableTask task = OpenSearchQueryManager.getCancellableTask();
     try {
-      IndexExpression indexExpr = new IndexExpression(indexName, node);
+      IndexExpression indexExpr = new IndexExpression(indexName, node, task);
       if (!isPrunable(indexExpr)) {
         log.info("Index pruning skipped: {}", indexExpr);
         return Result.unchanged(indexName);
@@ -79,6 +85,12 @@ public class IndexPruner {
       }
       return new Result(new IndexName(String.join(",", candidates)), false);
     } catch (Exception e) {
+      if (task != null && task.isCancelled()) {
+        // A cancelled query must not go on to read the full expression.
+        TaskCancelledException cancelled = new TaskCancelledException("The task is cancelled.");
+        cancelled.addSuppressed(e);
+        throw cancelled;
+      }
       log.warn("Index pruning failed; querying the full index expression", e);
     }
     return Result.unchanged(indexName);
@@ -95,11 +107,16 @@ public class IndexPruner {
 
     private final IndexName indexName;
     private final NodeClient node;
+
+    /** The query's task, whose child each probe is; may be null. */
+    private final CancellableTask task;
+
     private ResolveIndexAction.Response resolved;
 
-    IndexExpression(IndexName indexName, NodeClient node) {
+    IndexExpression(IndexName indexName, NodeClient node, CancellableTask task) {
       this.indexName = indexName;
       this.node = node;
+      this.task = task;
     }
 
     boolean hasWildcard() {
@@ -123,7 +140,7 @@ public class IndexPruner {
               .indexFilter(filter)
               // Must expand as the search will, or candidates describe a different index set.
               .indicesOptions(DEFAULT_INDICES_OPTIONS);
-      return node.fieldCaps(request).actionGet(PROBE_TIMEOUT).getIndices();
+      return node.fieldCaps(asChild(request)).actionGet(PROBE_TIMEOUT).getIndices();
     }
 
     @Override
@@ -140,9 +157,25 @@ public class IndexPruner {
       if (resolved == null) {
         ResolveIndexAction.Request request =
             new ResolveIndexAction.Request(indexName.getIndexNames(), DEFAULT_INDICES_OPTIONS);
-        resolved = node.execute(ResolveIndexAction.INSTANCE, request).actionGet(PROBE_TIMEOUT);
+        resolved =
+            node.execute(ResolveIndexAction.INSTANCE, asChild(request)).actionGet(PROBE_TIMEOUT);
       }
       return resolved;
+    }
+
+    /**
+     * Makes {@code request} a child of the query's task, so {@code _tasks} shows it under the
+     * query. Its task is not cancellable, so OpenSearch neither cancels nor refuses it with the
+     * query: it is refused here once the task is cancelled, and a thread interrupt ends the wait.
+     */
+    private <R extends ActionRequest> R asChild(R request) {
+      if (task != null) {
+        if (task.isCancelled()) {
+          throw new TaskCancelledException("The task is cancelled.");
+        }
+        request.setParentTask(new TaskId(node.getLocalNodeId(), task.getId()));
+      }
+      return request;
     }
   }
 }

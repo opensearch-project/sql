@@ -15,6 +15,7 @@ import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlIntervalQualifier;
@@ -24,17 +25,30 @@ import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.opensearch.sql.ast.expression.SpanUnit;
+import org.opensearch.sql.calcite.plan.CheckedInputRef;
+import org.opensearch.sql.calcite.plan.CheckedRexBuilder;
 import org.opensearch.sql.calcite.type.AbstractExprRelDataType;
 import org.opensearch.sql.calcite.utils.OpenSearchTypeFactory;
 import org.opensearch.sql.data.type.ExprCoreType;
 import org.opensearch.sql.exception.ExpressionEvaluationException;
 import org.opensearch.sql.exception.SemanticCheckException;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.expression.function.PPLBuiltinOperators;
 
 public class ExtendedRexBuilder extends RexBuilder {
 
+  /** The cancellation of the query whose cluster builder this one extends. */
+  private final QueryCancellation cancellation;
+
   public ExtendedRexBuilder(RexBuilder rexBuilder) {
     super(rexBuilder.getTypeFactory());
+    this.cancellation = CheckedRexBuilder.cancellationOf(rexBuilder);
+  }
+
+  /** Field references that check the query's cancellation, as the cluster's builder makes. */
+  @Override
+  public RexInputRef makeInputRef(RelDataType type, int i) {
+    return CheckedInputRef.of(super.makeInputRef(type, i), cancellation);
   }
 
   public RexNode coalesce(RexNode... nodes) {

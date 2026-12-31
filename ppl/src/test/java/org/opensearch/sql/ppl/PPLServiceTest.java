@@ -123,12 +123,12 @@ public class PPLServiceTest {
   public void testExecuteShouldPass() {
     doAnswer(
             invocation -> {
-              ResponseListener<QueryResponse> listener = invocation.getArgument(4);
+              ResponseListener<QueryResponse> listener = invocation.getArgument(5);
               listener.onResponse(new QueryResponse(schema, Collections.emptyList(), Cursor.None));
               return null;
             })
         .when(queryService)
-        .execute(any(), any(), any(), anyBoolean(), any());
+        .execute(any(), any(), any(), anyBoolean(), any(), any());
 
     pplService.execute(
         new PPLQueryRequest("search source=t a=1", null, QUERY),
@@ -140,12 +140,12 @@ public class PPLServiceTest {
   public void testExecutePassesAnonymizedQueryToSink() {
     doAnswer(
             invocation -> {
-              ResponseListener<QueryResponse> listener = invocation.getArgument(4);
+              ResponseListener<QueryResponse> listener = invocation.getArgument(5);
               listener.onResponse(new QueryResponse(schema, Collections.emptyList(), Cursor.None));
               return null;
             })
         .when(queryService)
-        .execute(any(), any(), any(), anyBoolean(), any());
+        .execute(any(), any(), any(), anyBoolean(), any(), any());
 
     AtomicReference<QueryInsightsMetadata> metadata = new AtomicReference<>();
     pplService.execute(
@@ -241,12 +241,12 @@ public class PPLServiceTest {
   public void testExecuteCsvFormatShouldPass() {
     doAnswer(
             invocation -> {
-              ResponseListener<QueryResponse> listener = invocation.getArgument(4);
+              ResponseListener<QueryResponse> listener = invocation.getArgument(5);
               listener.onResponse(new QueryResponse(schema, Collections.emptyList(), Cursor.None));
               return null;
             })
         .when(queryService)
-        .execute(any(), any(), any(), anyBoolean(), any());
+        .execute(any(), any(), any(), anyBoolean(), any(), any());
 
     pplService.execute(
         new PPLQueryRequest("search source=t a=1", null, QUERY, "csv"),
@@ -286,12 +286,12 @@ public class PPLServiceTest {
   public void testPrometheusQuery() {
     doAnswer(
             invocation -> {
-              ResponseListener<QueryResponse> listener = invocation.getArgument(4);
+              ResponseListener<QueryResponse> listener = invocation.getArgument(5);
               listener.onResponse(new QueryResponse(schema, Collections.emptyList(), Cursor.None));
               return null;
             })
         .when(queryService)
-        .execute(any(), any(), any(), anyBoolean(), any());
+        .execute(any(), any(), any(), anyBoolean(), any(), any());
 
     pplService.execute(
         new PPLQueryRequest("source = prometheus.http_requests_total", null, QUERY),
@@ -327,7 +327,7 @@ public class PPLServiceTest {
 
   private void assertRecursionAborted(ParseTree cst) {
     PPLSyntaxParser parser = mock(PPLSyntaxParser.class);
-    when(parser.parse(any())).thenReturn(cst);
+    when(parser.parse(any(), any())).thenReturn(cst);
     PPLService service =
         new PPLService(parser, queryManager, new QueryPlanFactory(queryService), settings);
     AtomicReference<Exception> failure = new AtomicReference<>();

@@ -41,12 +41,14 @@ import org.opensearch.common.inject.Injector;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.NotifyOnceListener;
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.tasks.TaskId;
 import org.opensearch.sql.common.response.ResponseListener;
+import org.opensearch.sql.common.setting.Settings.Key;
 import org.opensearch.sql.executor.ExecutionEngine.QueryResponse;
 import org.opensearch.sql.executor.ExecutionEngine.Schema;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
@@ -63,6 +65,7 @@ import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
 import org.opensearch.tasks.TaskResourceTrackingService;
 import org.opensearch.telemetry.tracing.noop.NoopTracer;
+import org.opensearch.threadpool.Scheduler.ScheduledCancellable;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.BytesTransportRequest;
 import org.opensearch.transport.TransportService;
@@ -116,6 +119,8 @@ public class TransportPPLQueryActionQueryInsightsTest {
   public void setUp() throws Exception {
     ThreadPool threadPool = mock(ThreadPool.class);
     when(threadPool.getThreadContext()).thenReturn(threadContext);
+    // The query timeout's timer.
+    when(threadPool.schedule(any(), any(), any())).thenReturn(mock(ScheduledCancellable.class));
     NodeClient client = mock(NodeClient.class);
     when(client.threadPool()).thenReturn(threadPool);
     when(transportService.getThreadPool()).thenReturn(threadPool);
@@ -150,6 +155,11 @@ public class TransportPPLQueryActionQueryInsightsTest {
     setField("injector", injector);
     setField("tracer", NoopTracer.INSTANCE);
     setField("clientRef", client);
+    org.opensearch.sql.common.setting.Settings pluginSettings =
+        mock(org.opensearch.sql.common.setting.Settings.class);
+    when(pluginSettings.getSettingValue(Key.PPL_QUERY_TIMEOUT))
+        .thenReturn(TimeValue.timeValueMinutes(5));
+    setField("pluginSettingsRef", pluginSettings);
     setField(
         "queryInsights",
         new PPLQueryInsightsCoordinator(clusterService, transportService, threadPool));

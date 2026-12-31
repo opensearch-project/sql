@@ -238,11 +238,14 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
   }
 
   public RelNode analyze(UnresolvedPlan unresolved, CalcitePlanContext context) {
+    context.cancellation.checkCancelled();
     return unresolved.accept(this, context);
   }
 
   @Override
   public RelNode visitChildren(Node node, CalcitePlanContext context) {
+    // Plan nodes analyze their children here, so a cancelled query stops at the next node.
+    context.cancellation.checkCancelled();
     RelNode result = super.visitChildren(node, context);
     if (node instanceof UnresolvedPlan plan) {
       mapPathMaterializer.materializePaths(plan, context);

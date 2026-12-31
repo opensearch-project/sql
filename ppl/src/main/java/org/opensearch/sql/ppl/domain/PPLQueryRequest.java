@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import lombok.Getter;
+import lombok.NonNull;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 import org.apache.logging.log4j.LogManager;
@@ -23,6 +24,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.opensearch.sql.ast.statement.ExplainMode;
 import org.opensearch.sql.ast.tree.HighlightConfig;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.TimeBounds;
 import org.opensearch.sql.protocol.response.format.Format;
 import org.opensearch.sql.protocol.response.format.JsonResponseFormatter;
@@ -86,6 +88,13 @@ public class PPLQueryRequest {
   @Getter
   @Accessors(fluent = true)
   private Duration keepAlive = null;
+
+  /** Whether the query was cancelled; parsing and planning check it. */
+  @Setter
+  @Getter
+  @Accessors(fluent = true)
+  @NonNull
+  private QueryCancellation cancellation = QueryCancellation.NONE;
 
   /**
    * Returns {@code true} iff this request should take the async submit pipeline — the caller

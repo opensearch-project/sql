@@ -51,6 +51,7 @@ import org.opensearch.sql.calcite.utils.CalciteToolsHelper;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.datasource.DataSourceService;
 import org.opensearch.sql.exception.ExpressionEvaluationException;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.ppl.antlr.PPLSyntaxParser;
 import org.opensearch.sql.ppl.parser.AstBuilder;
 import org.opensearch.sql.ppl.parser.AstStatementBuilder;
@@ -91,6 +92,12 @@ public class CalcitePPLAbstractTest {
         .programs(Programs.heuristicJoinOrder(Programs.RULE_SET, true, 2));
   }
 
+  /**
+   * A cancellation that never fires. Queries from a client always have one, so the tests plan them
+   * the way production does, with the cancellation checkpoints in place.
+   */
+  private static final QueryCancellation NEVER_CANCELLED = () -> null;
+
   /** Creates a RelBuilder with default config. */
   protected CalcitePlanContext createBuilderContext() {
     return createBuilderContext(c -> c);
@@ -98,7 +105,7 @@ public class CalcitePPLAbstractTest {
 
   /** Creates a CalcitePlanContext with transformed config. */
   private CalcitePlanContext createBuilderContext(UnaryOperator<RelBuilder.Config> transform) {
-    config.context(Contexts.of(transform.apply(RelBuilder.Config.DEFAULT)));
+    config.context(Contexts.of(transform.apply(RelBuilder.Config.DEFAULT), NEVER_CANCELLED));
     return CalcitePlanContext.create(config.build(), SysLimit.fromSettings(settings), PPL);
   }
 

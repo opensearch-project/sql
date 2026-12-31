@@ -8,13 +8,18 @@ package org.opensearch.sql.opensearch.client;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,9 +36,16 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.lucene.search.TotalHits;
@@ -43,6 +55,7 @@ import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -63,8 +76,12 @@ import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.common.action.ActionFuture;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.common.util.concurrent.OpenSearchExecutors;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.core.tasks.TaskId;
 import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
@@ -122,6 +139,10 @@ class OpenSearchNodeClientTest {
   @BeforeEach
   void setUp() {
     this.client = new OpenSearchNodeClient(nodeClient, remoteClusters);
+    // Cleanup runs on the generic pool; here on the test's own thread.
+    lenient()
+        .when(nodeClient.threadPool().generic())
+        .thenReturn(OpenSearchExecutors.newDirectExecutorService());
   }
 
   @Test
@@ -557,6 +578,16 @@ class OpenSearchNodeClientTest {
   }
 
   @Test
+  void cleanup_with_nothing_to_free_uses_no_other_thread() {
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.of(
+            new OpenSearchRequest.IndexName("test"), new SearchSourceBuilder(), factory, List.of());
+    client.cleanup(request);
+    client.forceCleanup(request);
+    verify(nodeClient.threadPool(), never()).generic();
+  }
+
+  @Test
   @SneakyThrows
   void cleanup_rethrows_exception() {
     when(nodeClient.prepareClearScroll()).thenThrow(new RuntimeException());
@@ -607,30 +638,23 @@ class OpenSearchNodeClientTest {
   void create_pit() {
     CreatePitRequest createPitRequest =
         new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY);
-    ActionFuture<CreatePitResponse> actionFuture = mock(ActionFuture.class);
     CreatePitResponse createPitResponse = mock(CreatePitResponse.class);
     when(createPitResponse.getId()).thenReturn("samplePitId");
-    when(actionFuture.get()).thenReturn(createPitResponse);
-    when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
-        .thenReturn(actionFuture);
+    whenPitCreation(listener -> listener.onResponse(createPitResponse));
 
     String pitId = client.createPit(createPitRequest);
     assertEquals("samplePitId", pitId);
 
-    verify(nodeClient).execute(CreatePitAction.INSTANCE, createPitRequest);
-    verify(actionFuture).get();
+    verify(nodeClient).execute(eq(CreatePitAction.INSTANCE), eq(createPitRequest), any());
   }
 
   @Test
   @SneakyThrows
   void create_pit_over_some_shards_records_a_warning() {
-    ActionFuture<CreatePitResponse> actionFuture = mock(ActionFuture.class);
     CreatePitResponse createPitResponse = mock(CreatePitResponse.class);
     when(createPitResponse.getTotalShards()).thenReturn(2);
     when(createPitResponse.getSuccessfulShards()).thenReturn(1);
-    when(actionFuture.get()).thenReturn(createPitResponse);
-    when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
-        .thenReturn(actionFuture);
+    whenPitCreation(listener -> listener.onResponse(createPitResponse));
 
     CalcitePlanContext.drainWarnings();
     client.createPit(
@@ -647,11 +671,10 @@ class OpenSearchNodeClientTest {
   void create_pit_request_throw_exception() {
     CreatePitRequest createPitRequest =
         new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY);
-    ActionFuture<CreatePitResponse> actionFuture = mock(ActionFuture.class);
-    when(actionFuture.get()).thenThrow(new ExecutionException("Execution failed", new Throwable()));
-    when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
-        .thenReturn(actionFuture);
-    assertThrows(RuntimeException.class, () -> client.createPit(createPitRequest));
+    whenPitCreation(listener -> listener.onFailure(new IllegalStateException("Execution failed")));
+    RuntimeException e =
+        assertThrows(RuntimeException.class, () -> client.createPit(createPitRequest));
+    assertEquals("Error occurred while creating PIT for internal plugin operation", e.getMessage());
   }
 
   @Test
@@ -660,17 +683,19 @@ class OpenSearchNodeClientTest {
     CancellableTask task = mock(CancellableTask.class);
     when(task.getId()).thenReturn(7L);
     when(nodeClient.getLocalNodeId()).thenReturn("node-1");
-    ActionFuture<CreatePitResponse> created = mock(ActionFuture.class);
-    when(created.get()).thenReturn(mock(CreatePitResponse.class));
     // Read as each request is sent, which is when OpenSearch registers it under its parent.
     AtomicReference<TaskId> createParent = new AtomicReference<>();
     AtomicReference<TaskId> deleteParent = new AtomicReference<>();
-    when(nodeClient.execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class)))
-        .thenAnswer(
+    doAnswer(
             invocation -> {
               createParent.set(invocation.<CreatePitRequest>getArgument(1).getParentTask());
-              return created;
-            });
+              invocation
+                  .<ActionListener<CreatePitResponse>>getArgument(2)
+                  .onResponse(mock(CreatePitResponse.class));
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class), any());
     when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
         .thenAnswer(
             invocation -> {
@@ -690,6 +715,430 @@ class OpenSearchNodeClientTest {
     assertEquals(new TaskId("node-1", 7L), createParent.get());
     // OpenSearch refuses new children of a cancelled task, so a child delete would leak the PIT.
     assertFalse(deleteParent.get().isSet());
+  }
+
+  @Test
+  void a_cancelled_query_sends_no_pit_creation_and_no_search() {
+    CancellableTask task = mock(CancellableTask.class);
+    when(task.isCancelled()).thenReturn(true);
+    OpenSearchRequest request = mock(OpenSearchRequest.class);
+    when(request.search(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation
+                  .<Function<SearchRequest, SearchResponse>>getArgument(0)
+                  .apply(new SearchRequest());
+              return null;
+            });
+    OpenSearchRequest scroll = mock(OpenSearchRequest.class);
+    when(scroll.search(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation
+                  .<Function<SearchScrollRequest, SearchResponse>>getArgument(1)
+                  .apply(new SearchScrollRequest("scroll123"));
+              return null;
+            });
+
+    OpenSearchQueryManager.setCancellableTask(task);
+    try {
+      assertThrows(
+          TaskCancelledException.class,
+          () ->
+              client.createPit(
+                  new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+      assertThrows(TaskCancelledException.class, () -> client.search(request));
+      assertThrows(TaskCancelledException.class, () -> client.search(scroll));
+    } finally {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+    verify(nodeClient, never()).execute(eq(CreatePitAction.INSTANCE), any(), any());
+    verify(nodeClient, never()).search(any());
+    verify(nodeClient, never()).searchScroll(any());
+  }
+
+  @Test
+  void an_interrupted_wait_for_a_pit_keeps_the_interrupt_and_deletes_the_pit_when_it_arrives() {
+    AtomicReference<ActionListener<CreatePitResponse>> creation = new AtomicReference<>();
+    CreatePitResponse created = mock(CreatePitResponse.class);
+    when(created.getId()).thenReturn("latePitId");
+    // The creation does not answer before a cancel interrupts the waiting thread.
+    doAnswer(
+            invocation -> {
+              creation.set(invocation.getArgument(2));
+              Thread.currentThread().interrupt();
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class), any());
+
+    RuntimeException e;
+    boolean interrupted;
+    try {
+      e =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  client.createPit(
+                      new CreatePitRequest(
+                          TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+    } finally {
+      interrupted = Thread.interrupted();
+    }
+    assertTrue(interrupted, "the interrupt is kept for the query's thread");
+    assertEquals("Error occurred while creating PIT for internal plugin operation", e.getMessage());
+    assertInstanceOf(InterruptedException.class, e.getCause());
+    verify(nodeClient, never()).execute(eq(DeletePitAction.INSTANCE), any(), any());
+
+    creation.get().onResponse(created);
+
+    ArgumentCaptor<DeletePitRequest> deleted = ArgumentCaptor.forClass(DeletePitRequest.class);
+    verify(nodeClient).execute(eq(DeletePitAction.INSTANCE), deleted.capture(), any());
+    assertEquals(List.of("latePitId"), deleted.getValue().getPitIds());
+  }
+
+  @Test
+  void a_failed_pit_creation_after_an_interrupted_wait_deletes_nothing() {
+    AtomicReference<ActionListener<CreatePitResponse>> creation = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              creation.set(invocation.getArgument(2));
+              Thread.currentThread().interrupt();
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class), any());
+    try {
+      assertThrows(
+          RuntimeException.class,
+          () ->
+              client.createPit(
+                  new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+    } finally {
+      Thread.interrupted();
+    }
+
+    creation.get().onFailure(new IllegalStateException("no PIT"));
+
+    verify(nodeClient, never()).execute(eq(DeletePitAction.INSTANCE), any(), any());
+  }
+
+  /** OpenSearch fails a delete sent from an interrupted thread, so another thread sends it. */
+  @Test
+  @SneakyThrows
+  void force_cleanup_on_an_interrupted_thread_deletes_the_pit_from_another_thread() {
+    AtomicReference<Thread> deleteThread = new AtomicReference<>();
+    AtomicBoolean interruptedInDelete = new AtomicBoolean(true);
+    ActionFuture<DeletePitResponse> deleted = mock(ActionFuture.class);
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              deleteThread.set(Thread.currentThread());
+              interruptedInDelete.set(Thread.currentThread().isInterrupted());
+              return deleted;
+            });
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.pitOf(
+            new OpenSearchRequest.IndexName("test"),
+            new SearchSourceBuilder(),
+            factory,
+            List.of(),
+            TimeValue.timeValueMinutes(1L),
+            "samplePitId");
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    when(nodeClient.threadPool().generic()).thenReturn(pool);
+
+    boolean interrupted;
+    Thread.currentThread().interrupt();
+    try {
+      client.forceCleanup(request);
+    } finally {
+      interrupted = Thread.interrupted();
+      pool.shutdown();
+    }
+    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+
+    assertNotSame(Thread.currentThread(), deleteThread.get());
+    assertFalse(interruptedInDelete.get());
+    assertTrue(interrupted, "the interrupt is kept for the query's thread");
+  }
+
+  @Test
+  @SneakyThrows
+  void cleanup_of_a_query_that_is_not_interrupted_stays_on_its_thread() {
+    AtomicReference<Thread> deleteThread = new AtomicReference<>();
+    ActionFuture<DeletePitResponse> deleted = mock(ActionFuture.class);
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              deleteThread.set(Thread.currentThread());
+              return deleted;
+            });
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.pitOf(
+            new OpenSearchRequest.IndexName("test"),
+            new SearchSourceBuilder(),
+            factory,
+            List.of(),
+            TimeValue.timeValueMinutes(1L),
+            "samplePitId");
+
+    client.forceCleanup(request);
+
+    assertSame(Thread.currentThread(), deleteThread.get());
+    verify(deleted).get();
+    verify(nodeClient.threadPool(), never()).generic();
+  }
+
+  @Test
+  @SneakyThrows
+  void a_pit_delete_the_interrupt_stopped_is_sent_again() {
+    // The timeout interrupts the query while it deletes, which fails the delete before it is sent.
+    ActionFuture<DeletePitResponse> stopped = mock(ActionFuture.class);
+    when(stopped.get()).thenThrow(new InterruptedException());
+    ActionFuture<DeletePitResponse> deleted = mock(ActionFuture.class);
+    List<Thread> deleteThreads = new CopyOnWriteArrayList<>();
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              deleteThreads.add(Thread.currentThread());
+              return deleteThreads.size() == 1 ? stopped : deleted;
+            });
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.pitOf(
+            new OpenSearchRequest.IndexName("test"),
+            new SearchSourceBuilder(),
+            factory,
+            List.of(),
+            TimeValue.timeValueMinutes(1L),
+            "samplePitId");
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    when(nodeClient.threadPool().generic()).thenReturn(pool);
+
+    boolean interrupted;
+    try {
+      client.forceCleanup(request);
+    } finally {
+      interrupted = Thread.interrupted();
+      pool.shutdown();
+    }
+    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+
+    assertEquals(2, deleteThreads.size());
+    assertNotSame(Thread.currentThread(), deleteThreads.get(1));
+    assertTrue(interrupted, "the interrupt is kept for the query's thread");
+  }
+
+  @Test
+  @SneakyThrows
+  void cleanup_on_an_interrupted_thread_deletes_the_pit_from_another_thread() {
+    AtomicReference<Thread> deleteThread = new AtomicReference<>();
+    ActionFuture<DeletePitResponse> deleted = mock(ActionFuture.class);
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              deleteThread.set(Thread.currentThread());
+              return deleted;
+            });
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.pitOf(
+            new OpenSearchRequest.IndexName("test"),
+            new SearchSourceBuilder(),
+            factory,
+            List.of(),
+            TimeValue.timeValueMinutes(1L),
+            "samplePitId");
+    FieldUtils.writeField(request, "needClean", true, true);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    when(nodeClient.threadPool().generic()).thenReturn(pool);
+
+    Thread.currentThread().interrupt();
+    try {
+      client.cleanup(request);
+    } finally {
+      Thread.interrupted();
+      pool.shutdown();
+    }
+    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+
+    assertNotNull(deleteThread.get());
+    assertNotSame(Thread.currentThread(), deleteThread.get());
+  }
+
+  @Test
+  @SneakyThrows
+  void cleanup_on_an_interrupted_thread_clears_the_scroll_from_another_thread() {
+    AtomicReference<Thread> clearThread = new AtomicReference<>();
+    ClearScrollRequestBuilder requestBuilder = mock(ClearScrollRequestBuilder.class);
+    when(nodeClient.prepareClearScroll()).thenReturn(requestBuilder);
+    when(requestBuilder.addScrollId(any())).thenReturn(requestBuilder);
+    when(requestBuilder.get())
+        .thenAnswer(
+            invocation -> {
+              clearThread.set(Thread.currentThread());
+              return null;
+            });
+    OpenSearchScrollRequest request =
+        new OpenSearchScrollRequest(
+            new OpenSearchRequest.IndexName("test"),
+            TimeValue.timeValueMinutes(1),
+            new SearchSourceBuilder(),
+            factory,
+            List.of());
+    request.setScrollId("scroll123");
+    FieldUtils.writeField(request, "needClean", true, true);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    when(nodeClient.threadPool().generic()).thenReturn(pool);
+
+    boolean interrupted;
+    Thread.currentThread().interrupt();
+    try {
+      client.cleanup(request);
+    } finally {
+      interrupted = Thread.interrupted();
+      pool.shutdown();
+    }
+    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+
+    verify(requestBuilder).addScrollId("scroll123");
+    assertNotSame(Thread.currentThread(), clearThread.get());
+    assertTrue(interrupted);
+  }
+
+  @Test
+  @SneakyThrows
+  void an_interrupted_query_does_not_wait_for_its_pit_delete() {
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch deleted = new CountDownLatch(1);
+    when(nodeClient.execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              release.await(10, TimeUnit.SECONDS);
+              deleted.countDown();
+              throw new IllegalStateException("the delete failed, which is only logged");
+            });
+    OpenSearchQueryRequest request =
+        OpenSearchQueryRequest.pitOf(
+            new OpenSearchRequest.IndexName("test"),
+            new SearchSourceBuilder(),
+            factory,
+            List.of(),
+            TimeValue.timeValueMinutes(1L),
+            "samplePitId");
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    when(nodeClient.threadPool().generic()).thenReturn(pool);
+
+    Thread.currentThread().interrupt();
+    boolean interrupted;
+    try {
+      client.forceCleanup(request);
+      assertEquals(1, deleted.getCount(), "returned while the delete is still running");
+    } finally {
+      interrupted = Thread.interrupted();
+      release.countDown();
+      pool.shutdown();
+    }
+    assertTrue(interrupted);
+    assertTrue(deleted.await(5, TimeUnit.SECONDS), "the delete still runs to its end");
+  }
+
+  @Test
+  void a_pit_that_arrives_after_the_query_was_cancelled_is_deleted() {
+    TestTask task = new TestTask();
+    when(nodeClient.getLocalNodeId()).thenReturn("node-1");
+    CreatePitResponse created = mock(CreatePitResponse.class);
+    when(created.getId()).thenReturn("earlyPitId");
+    // The PIT is created, then the task cancelled, before the query starts to wait.
+    doAnswer(
+            invocation -> {
+              invocation.<ActionListener<CreatePitResponse>>getArgument(2).onResponse(created);
+              task.cancel("by user request");
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class), any());
+
+    OpenSearchQueryManager.setCancellableTask(task);
+    try {
+      assertThrows(
+          TaskCancelledException.class,
+          () ->
+              client.createPit(
+                  new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+    } finally {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+
+    ArgumentCaptor<DeletePitRequest> deleted = ArgumentCaptor.forClass(DeletePitRequest.class);
+    verify(nodeClient).execute(eq(DeletePitAction.INSTANCE), deleted.capture(), any());
+    assertEquals(List.of("earlyPitId"), deleted.getValue().getPitIds());
+  }
+
+  @Test
+  void a_pit_refused_for_a_cancelled_query_fails_as_cancelled() {
+    whenPitCreation(
+        listener -> listener.onFailure(new TaskCancelledException("The task is cancelled.")));
+
+    assertThrows(
+        TaskCancelledException.class,
+        () ->
+            client.createPit(
+                new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+  }
+
+  @Test
+  void a_late_pit_is_deleted_with_the_context_of_its_query() {
+    ThreadContext context = new ThreadContext(Settings.EMPTY);
+    when(nodeClient.threadPool().getThreadContext()).thenReturn(context);
+    AtomicReference<ActionListener<CreatePitResponse>> pending = new AtomicReference<>();
+    whenPitCreation(pending::set);
+    AtomicReference<String> userAtDelete = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              userAtDelete.set(context.getHeader("user"));
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(DeletePitAction.INSTANCE), any(DeletePitRequest.class), any());
+
+    try (ThreadContext.StoredContext ignored = context.stashContext()) {
+      context.putHeader("user", "alice");
+      Thread.currentThread().interrupt();
+      assertThrows(
+          RuntimeException.class,
+          () ->
+              client.createPit(
+                  new CreatePitRequest(TimeValue.timeValueMinutes(5), false, Strings.EMPTY_ARRAY)));
+    } finally {
+      Thread.interrupted();
+    }
+    CreatePitResponse created = mock(CreatePitResponse.class);
+    when(created.getId()).thenReturn("latePitId");
+    pending.get().onResponse(created); // on a thread that no longer has the user
+
+    assertEquals("alice", userAtDelete.get());
+  }
+
+  private void whenPitCreation(Consumer<ActionListener<CreatePitResponse>> answer) {
+    doAnswer(
+            invocation -> {
+              answer.accept(invocation.getArgument(2));
+              return null;
+            })
+        .when(nodeClient)
+        .execute(eq(CreatePitAction.INSTANCE), any(CreatePitRequest.class), any());
+  }
+
+  /** A real cancellable task, so cancelling it runs its callbacks. */
+  private static final class TestTask extends CancellableTask {
+    TestTask() {
+      super(1L, "transport", "test", "", TaskId.EMPTY_TASK_ID, Map.of());
+    }
+
+    @Override
+    public boolean shouldCancelChildrenOnCancellation() {
+      return true;
+    }
   }
 
   @Test

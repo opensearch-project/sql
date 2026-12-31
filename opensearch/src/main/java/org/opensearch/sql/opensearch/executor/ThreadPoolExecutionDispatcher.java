@@ -9,6 +9,7 @@ import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_
 import static org.opensearch.sql.opensearch.executor.OpenSearchQueryManager.SQL_WORKER_THREAD_POOL_NAME;
 
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -30,6 +31,7 @@ import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.exception.CalciteUnsupportedException;
 import org.opensearch.sql.executor.ExecutionDispatcher;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.ThreadResourceAccounting;
 import org.opensearch.sql.expression.parse.RegexCommonUtils;
 import org.opensearch.sql.monitor.profile.ProfileContext;
@@ -98,24 +100,41 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
           RelMetadataQueryBase.THREAD_PROVIDERS.get();
       long currentTime = Hook.CURRENT_TIME.get(-1L);
       TimeValue timeout = settings.getSettingValue(Settings.Key.PPL_QUERY_TIMEOUT);
+      // A request that times out by itself needs no timer or poller on this hop: the complex
+      // thread works on the query in its own scope, where a cancel interrupts it.
+      QueryCancellation cancellation = cancellationOf(context);
+      boolean requestTimeout = cancellation.hasRequestTimeout();
+      if (requestTimeout) {
+        // A cancelled query fails now instead of waiting in the queue only to stop.
+        cancellation.checkCancelled();
+      }
 
       Runnable complexTask =
           () -> {
             final Thread executionThread = Thread.currentThread();
             final AtomicBoolean deadlineExpired = new AtomicBoolean(false);
-            Cancellable timeoutHandle =
-                threadPool.schedule(
-                    () -> {
-                      LOG.warn("Query execution timed out after {}. Stopping the query.", timeout);
-                      deadlineExpired.set(true);
-                      OpenSearchQueryManager.expire(
-                          cancellableTask, executionThread, timeout, threadPool, taskManager);
-                    },
-                    timeout,
-                    ThreadPool.Names.GENERIC);
-            Cancellable cancelPoller = scheduleCancellationPoller(cancellableTask, executionThread);
+            Cancellable timeoutHandle = NOOP_CANCELLABLE;
+            Cancellable cancelPoller = NOOP_CANCELLABLE;
+            if (requestTimeout) {
+              // Other routes still interrupt threads of this pool; drop what one left behind.
+              Thread.interrupted();
+            } else {
+              timeoutHandle =
+                  threadPool.schedule(
+                      () -> {
+                        LOG.warn(
+                            "Query execution timed out after {}. Stopping the query.", timeout);
+                        deadlineExpired.set(true);
+                        OpenSearchQueryManager.expire(
+                            cancellableTask, executionThread, timeout, threadPool, taskManager);
+                      },
+                      timeout,
+                      ThreadPool.Names.GENERIC);
+              cancelPoller = scheduleCancellationPoller(cancellableTask, executionThread);
+            }
             Hook.Closeable hookHandle = null;
             ThreadResourceAccounting.Scope accounting = ThreadResourceAccounting.Scope.NOOP;
+            QueryCancellation.Scope working = cancellation.enterThread();
             try {
               // Restore state from caller thread
               ThreadContext.putAll(ctx);
@@ -141,6 +160,9 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               if (OpenSearchQueryManager.timedOut(cancellableTask, deadlineExpired)) {
                 LOG.error("Query was stopped after exceeding the timeout of {}", timeout);
                 failure = new QueryTimeoutException(timeout);
+              } else if (requestTimeout && cancellation.isCancelled()) {
+                // The listener answers with the cancellation's failure.
+                LOG.debug("Cancelled query stopped on complex pool", e);
               } else {
                 LOG.error("Exception during task execution on complex pool", e);
               }
@@ -148,6 +170,7 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
                 failureListener.onFailure(failure);
               }
             } finally {
+              working.close();
               timeoutHandle.cancel();
               cancelPoller.cancel();
               Thread.interrupted();
@@ -161,9 +184,34 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
               QueryProfiling.clear();
             }
           };
+      // Until a complex thread takes the task, no thread works on the query, so with a request
+      // timeout a cancel fails it at once and the task then does nothing.
+      AtomicBoolean claimed = new AtomicBoolean();
+      Runnable queuedTask =
+          () -> {
+            if (claimed.compareAndSet(false, true)) {
+              complexTask.run();
+            }
+          };
       try {
         // The executor runs the task in this thread's ThreadContext.
-        threadPool.executor(SQL_COMPLEX_WORKER_THREAD_POOL_NAME).execute(complexTask);
+        threadPool.executor(SQL_COMPLEX_WORKER_THREAD_POOL_NAME).execute(queuedTask);
+        if (requestTimeout && failureListener != null) {
+          // Runs at once if the task is already cancelled.
+          cancellableTask.addOnCancelledCallback(
+              () -> {
+                if (claimed.compareAndSet(false, true)) {
+                  Runnable answer =
+                      () -> failureListener.onFailure(cancellation.failureReport(null));
+                  // Not on the thread that cancels, unless the pool refuses it.
+                  try {
+                    threadPool.generic().execute(answer);
+                  } catch (RejectedExecutionException e) {
+                    answer.run();
+                  }
+                }
+              });
+        }
       } catch (OpenSearchRejectedExecutionException e) {
         WorkerPoolSaturatedException saturated =
             new WorkerPoolSaturatedException(SQL_COMPLEX_WORKER_THREAD_POOL_NAME);
@@ -186,6 +234,12 @@ public class ThreadPoolExecutionDispatcher implements ExecutionDispatcher {
         throw e;
       }
     }
+  }
+
+  private static QueryCancellation cancellationOf(@Nullable CalcitePlanContext context) {
+    return context == null || context.cancellation == null
+        ? QueryCancellation.NONE
+        : context.cancellation;
   }
 
   private static final TimeValue CANCEL_POLL_INTERVAL = new TimeValue(500);

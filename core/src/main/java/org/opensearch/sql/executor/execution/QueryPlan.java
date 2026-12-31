@@ -111,9 +111,11 @@ public class QueryPlan extends AbstractPlan {
           getQueryType(),
           highlightConfig,
           includeMetadata,
+          getCancellation(),
           listener);
     } else {
-      queryService.execute(plan, getQueryType(), highlightConfig, includeMetadata, listener);
+      queryService.execute(
+          plan, getQueryType(), highlightConfig, includeMetadata, getCancellation(), listener);
     }
   }
 
@@ -132,7 +134,14 @@ public class QueryPlan extends AbstractPlan {
               "`explain` feature for paginated requests is not implemented yet."));
     } else {
       queryService.explain(
-          plan, getQueryType(), highlightConfig, includeMetadata, listener, mode, format);
+          plan,
+          getQueryType(),
+          highlightConfig,
+          includeMetadata,
+          getCancellation(),
+          listener,
+          mode,
+          format);
     }
   }
 }

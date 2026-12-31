@@ -28,6 +28,7 @@ import org.opensearch.sql.ast.tree.UnresolvedPlan;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.executor.DefaultExecutionEngine;
 import org.opensearch.sql.executor.ExecutionEngine;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryId;
 import org.opensearch.sql.executor.QueryService;
 import org.opensearch.sql.executor.QueryType;
@@ -55,7 +56,8 @@ class QueryPlanTest {
     QueryPlan query = new QueryPlan(queryId, queryType, plan, queryService, queryListener);
     query.execute();
 
-    verify(queryService, times(1)).execute(any(), any(), any(), anyBoolean(), any());
+    verify(queryService, times(1))
+        .execute(any(), any(), any(), anyBoolean(), eq(QueryCancellation.NONE), any());
   }
 
   @Test
@@ -69,6 +71,7 @@ class QueryPlanTest {
             eq(queryType),
             isNull(),
             anyBoolean(),
+            eq(QueryCancellation.NONE),
             eq(explainListener),
             eq(mode),
             isNull());

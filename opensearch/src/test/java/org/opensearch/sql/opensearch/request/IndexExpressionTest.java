@@ -16,7 +16,7 @@ class IndexExpressionTest {
 
   private static IndexExpression expression(String indexName) {
     // Null node client: every predicate under test reads only the expression text.
-    return new IndexExpression(new IndexName(indexName), null);
+    return new IndexExpression(new IndexName(indexName), null, null);
   }
 
   @Test

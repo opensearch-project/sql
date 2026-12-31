@@ -77,7 +77,9 @@ Expected output:
 
 ### Description  
 
-This setting controls the maximum execution time for PPL queries. When a query exceeds this timeout, it will be interrupted and return a timeout error.
+This setting controls the maximum time a PPL query may take. The time counts from when the request arrives, so it covers waiting for a worker, parsing, planning and execution. When a query exceeds this timeout, its task and the searches it started are cancelled. The query fails with a `408` timeout error (`Query execution timed out after <timeout>`) once it stops. A query that no worker thread has picked up yet, for example one waiting in a queue, is answered at once. A query cancelled in any other way, for example with `_tasks/_cancel`, fails with a `500` error.
+
+This applies to synchronous `_plugins/_ppl` queries and to explain and analyze requests. For an asynchronous query (one sent with `wait_for_completion_timeout`), the timeout counts from when the query starts to run on a worker thread, as before. Queries that the analytics engine runs are not covered by this description.
 1. The default value is 300s (5 minutes).  
 2. This setting is node scope.  
 3. This setting can be updated dynamically.  
