@@ -312,7 +312,7 @@ public final class AsyncPPLTestHelpers {
     throw new AssertionError("async fixture tests need two distinct nodes: " + hosts);
   }
 
-  private static List<String> openPits(RestClient admin) throws IOException {
+  static List<String> openPits(RestClient admin) throws IOException {
     // The native /_search/point_in_time/_all endpoint occasionally throws 500 when a PIT handle
     // is being released at the same time as the list is built; retry briefly so the oracle still
     // sees the real list rather than treating a transient 500 as "no open PITs" or failing on

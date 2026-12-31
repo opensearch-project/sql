@@ -118,6 +118,7 @@ import org.opensearch.sql.ast.tree.Xyseries;
 import org.opensearch.sql.calcite.plan.OpenSearchConstants;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.utils.StringUtils;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.planner.logical.LogicalAggregation;
 import org.opensearch.sql.planner.logical.LogicalDedupe;
 import org.opensearch.sql.planner.logical.LogicalEval;
@@ -153,6 +154,15 @@ public class PPLQueryDataAnonymizer extends AbstractNodeVisitor<String, String> 
 
   public String anonymizeStatement(Statement plan) {
     return plan.accept(this, null);
+  }
+
+  /**
+   * As {@link #anonymizeStatement(Statement)}, checking {@code cancellation} once before it starts:
+   * the walk is linear in the parsed query, which parsing has already checked.
+   */
+  public String anonymizeStatement(Statement plan, QueryCancellation cancellation) {
+    cancellation.checkCancelled();
+    return anonymizeStatement(plan);
   }
 
   /** Handle Query Statement. */

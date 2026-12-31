@@ -36,6 +36,7 @@ import org.opensearch.sql.common.antlr.AstBuildGuard;
 import org.opensearch.sql.common.antlr.SyntaxCheckException;
 import org.opensearch.sql.common.utils.StringUtils;
 import org.opensearch.sql.exception.SemanticCheckException;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.BinaryArithmeticContext;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.BooleanLiteralContext;
@@ -99,22 +100,34 @@ public class AstExpressionBuilder extends OpenSearchPPLParserBaseVisitor<Unresol
 
   private final AstBuildGuard guard;
 
+  /** Whether the query this builds was cancelled, checked where the depth guard runs. */
+  private final QueryCancellation cancellation;
+
   public AstExpressionBuilder(AstBuilder astBuilder) {
     this(astBuilder, new AstBuildGuard());
   }
 
   public AstExpressionBuilder(AstBuilder astBuilder, AstBuildGuard guard) {
+    this(astBuilder, guard, QueryCancellation.NONE);
+  }
+
+  /** A builder that checks {@code cancellation} at each expression node it builds. */
+  public AstExpressionBuilder(
+      AstBuilder astBuilder, AstBuildGuard guard, QueryCancellation cancellation) {
     this.astBuilder = astBuilder;
     this.guard = guard;
+    this.cancellation = cancellation;
   }
 
   @Override
   public UnresolvedExpression visit(ParseTree tree) {
+    cancellation.checkCancelled();
     return guard.enforce(() -> super.visit(tree));
   }
 
   @Override
   public UnresolvedExpression visitChildren(RuleNode node) {
+    cancellation.checkCancelled();
     return guard.enforce(() -> super.visitChildren(node));
   }
 

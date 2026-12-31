@@ -8,6 +8,7 @@ package org.opensearch.sql.opensearch.request;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -22,6 +23,9 @@ import static org.opensearch.index.query.QueryBuilders.termQuery;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,8 +38,12 @@ import org.opensearch.action.fieldcaps.FieldCapabilitiesResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.common.action.ActionFuture;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.query.QueryBuilder;
+import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest.IndexName;
+import org.opensearch.tasks.CancellableTask;
 import org.opensearch.transport.client.node.NodeClient;
 
 @ExtendWith(MockitoExtension.class)
@@ -146,6 +154,76 @@ class IndexPrunerTest {
   @Test
   void shouldNotPruneWhenTheMatchProbeFails() {
     givenIndexExpression(indices("logs-*"), timeRange()).whenMatchProbeFails().shouldNotPrune();
+  }
+
+  /** The probes run as children of the query's task, and a cancelled query reads no more. */
+  @Nested
+  class Cancellation {
+
+    private final CancellableTask task =
+        new CancellableTask(7, "transport", "test", "", TaskId.EMPTY_TASK_ID, Map.of()) {
+          @Override
+          public boolean shouldCancelChildrenOnCancellation() {
+            return true;
+          }
+        };
+
+    @BeforeEach
+    void setTask() {
+      lenient().when(node.getLocalNodeId()).thenReturn("node-1");
+      OpenSearchQueryManager.setCancellableTask(task);
+    }
+
+    @AfterEach
+    void clearTask() {
+      OpenSearchQueryManager.clearCancellableTask();
+    }
+
+    @Test
+    void shouldProbeAsAChildOfTheQuerysTask() {
+      givenIndexExpression(indices("logs-*"), timeRange())
+          .whenMatching("logs-a")
+          .shouldPruneTo("logs-a");
+
+      ArgumentCaptor<FieldCapabilitiesRequest> probe =
+          ArgumentCaptor.forClass(FieldCapabilitiesRequest.class);
+      verify(node).fieldCaps(probe.capture());
+      ArgumentCaptor<ResolveIndexAction.Request> resolve =
+          ArgumentCaptor.forClass(ResolveIndexAction.Request.class);
+      verify(node).execute(eq(ResolveIndexAction.INSTANCE), resolve.capture());
+      assertEquals(new TaskId("node-1", 7), probe.getValue().getParentTask());
+      assertEquals(new TaskId("node-1", 7), resolve.getValue().getParentTask());
+    }
+
+    @Test
+    void shouldNotReadTheFullExpressionWhenAProbeFailsOnceCancelled() {
+      givenIndexExpression(indices("logs-*"), timeRange());
+      when(node.fieldCaps(any())).thenReturn(matchFuture);
+      // The cancel interrupts the wait for the probe.
+      when(matchFuture.actionGet(any(TimeValue.class)))
+          .thenAnswer(
+              invocation -> {
+                task.cancel("by user request");
+                throw new IllegalStateException("Future got interrupted");
+              });
+
+      TaskCancelledException e =
+          assertThrows(
+              TaskCancelledException.class,
+              () -> new IndexPruner(node).prune(new IndexName("logs-*"), timeRange()));
+      assertEquals("Future got interrupted", e.getSuppressed()[0].getMessage());
+    }
+
+    @Test
+    void shouldSendNoProbeOnceCancelled() {
+      task.cancel("by user request");
+
+      assertThrows(
+          TaskCancelledException.class,
+          () -> new IndexPruner(node).prune(new IndexName("logs-*"), timeRange()));
+      verify(node, never()).execute(eq(ResolveIndexAction.INSTANCE), any());
+      verify(node, never()).fieldCaps(any());
+    }
   }
 
   private static QueryBuilder timeRange() {

@@ -16,11 +16,13 @@ import org.opensearch.sql.ast.statement.Explain;
 import org.opensearch.sql.ast.statement.Query;
 import org.opensearch.sql.ast.statement.Statement;
 import org.opensearch.sql.ast.tree.UnresolvedPlan;
+import org.opensearch.sql.common.error.ErrorReport;
 import org.opensearch.sql.common.response.ResponseListener;
 import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.utils.QueryContext;
 import org.opensearch.sql.executor.AnalyzeResponse;
 import org.opensearch.sql.executor.ExecutionEngine.ExplainResponse;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.QueryManager;
 import org.opensearch.sql.executor.QueryType;
 import org.opensearch.sql.executor.execution.AbstractPlan;
@@ -87,7 +89,7 @@ public class PPLService {
     try {
       queryManager.submit(plan(request, queryListener, explainListener, sink));
     } catch (Exception e) {
-      queryListener.onFailure(e);
+      queryListener.onFailure(cancelledOr(request, e));
     }
   }
 
@@ -110,7 +112,7 @@ public class PPLService {
     try {
       queryManager.submit(plan(request, NO_CONSUMER_RESPONSE_LISTENER, listener, sink));
     } catch (Exception e) {
-      listener.onFailure(e);
+      listener.onFailure(cancelledOr(request, e));
     }
   }
 
@@ -144,10 +146,20 @@ public class PPLService {
       UnresolvedPlan unresolvedPlan = ((Query) prepared.statement()).getPlan();
       AbstractPlan analyzePlan =
           queryExecutionFactory.createAnalyzePlan(unresolvedPlan, PPL_QUERY, listener);
+      analyzePlan.setCancellation(request.cancellation());
       queryManager.submit(analyzePlan);
     } catch (Exception e) {
-      listener.onFailure(e);
+      listener.onFailure(cancelledOr(request, e));
     }
+  }
+
+  /**
+   * The cancellation's report in place of {@code e} once the request's query was cancelled, as
+   * {@code QueryService} reports a query cancelled while it plans or runs.
+   */
+  private static Exception cancelledOr(PPLQueryRequest request, Exception e) {
+    ErrorReport report = request.cancellation().failureReport(e);
+    return report != null ? report : e;
   }
 
   private AbstractPlan plan(
@@ -168,7 +180,10 @@ public class PPLService {
                 .build());
     sink.accept(prepared.metadata());
 
-    return queryExecutionFactory.create(prepared.statement(), queryListener, explainListener);
+    AbstractPlan plan =
+        queryExecutionFactory.create(prepared.statement(), queryListener, explainListener);
+    plan.setCancellation(request.cancellation());
+    return plan;
   }
 
   /** A parsed statement and the query-insights metadata collected from that same AST. */
@@ -189,12 +204,14 @@ public class PPLService {
     try (ProfileScope preparePhase = ProfileScope.openTraceOnly("prepare")) {
       try {
         // 1. Parse query and convert parse tree (CST) to abstract syntax tree (AST)
-        ParseTree cst = parser.parse(queryText);
+        QueryCancellation cancellation = request.cancellation();
+        ParseTree cst = parser.parse(queryText, cancellation);
         statement =
             cst.accept(
                 new AstStatementBuilder(
-                    new AstBuilder(queryText, settings, request.getTimeBounds()), context));
-        anonymized = anonymizer.anonymizeStatement(statement);
+                    new AstBuilder(queryText, settings, request.getTimeBounds(), cancellation),
+                    context));
+        anonymized = anonymizer.anonymizeStatement(statement, cancellation);
       } catch (RuntimeException e) {
         preparePhase.setError(e);
         throw e;

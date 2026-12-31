@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -193,6 +194,36 @@ public class QueryInsightsRecordingIT extends PPLIntegTestCase {
     // near-zero latency; the route is left out of Top N.
     awaitBarrier();
     assertNoPplRecord("qi_it_async");
+  }
+
+  /** A query cancelled while it plans is recorded as failed, with its worker's CPU. */
+  @Test
+  public void queryCancelledWhilePlanningIsRecordedAsFailedWithItsCpu() throws Exception {
+    indexWithDocs("qi_it_cancelled");
+    // Each nullif names its input twice, so planning does not end in any useful time.
+    StringBuilder query = new StringBuilder("source=qi_it_cancelled | eval r1 = nullif(v, 1)");
+    for (int i = 2; i <= 40; i++) {
+      query.append(" | eval r").append(i).append(" = nullif(r").append(i - 1).append(", 1)");
+    }
+    Request request = new Request("POST", QUERY_API_ENDPOINT);
+    request.setJsonEntity(new JSONObject().put("query", query.toString()).toString());
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> answer = executor.submit(() -> client().performRequest(request));
+      // Cancel only once a worker plans the query: before that there is no worker CPU to record.
+      AsyncPPLTestHelpers.awaitPoolBusy(
+          client(), AsyncPPLTestHelpers.localNodeId(client()), "sql-worker", 1, 0);
+      Thread.sleep(1_000);
+      client()
+          .performRequest(new Request("POST", "/_tasks/_cancel?actions=" + PPLQueryAction.NAME));
+      expectThrows(ExecutionException.class, () -> answer.get(30, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+
+    JSONObject record = awaitPplRecord("qi_it_cancelled");
+    assertTrue(record.getBoolean("failed"));
+    assertTrue(measurement(record, "cpu") > 0);
   }
 
   @Test

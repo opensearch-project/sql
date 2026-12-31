@@ -140,6 +140,7 @@ import org.opensearch.sql.common.setting.Settings;
 import org.opensearch.sql.common.setting.Settings.Key;
 import org.opensearch.sql.common.utils.StringUtils;
 import org.opensearch.sql.exception.SemanticCheckException;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.executor.TimeBounds;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser.AdCommandContext;
@@ -180,7 +181,17 @@ public class AstBuilder extends OpenSearchPPLParserBaseVisitor<UnresolvedPlan> {
   }
 
   public AstBuilder(String query, Settings settings, @Nullable TimeBounds timeBounds) {
-    this.expressionBuilder = new AstExpressionBuilder(this, AstBuildGuard.fromSettings(settings));
+    this(query, settings, timeBounds, QueryCancellation.NONE);
+  }
+
+  /** A builder that stops once {@code cancellation} says the query was cancelled. */
+  public AstBuilder(
+      String query,
+      Settings settings,
+      @Nullable TimeBounds timeBounds,
+      QueryCancellation cancellation) {
+    this.expressionBuilder =
+        new AstExpressionBuilder(this, AstBuildGuard.fromSettings(settings), cancellation);
     this.query = query;
     this.settings = settings;
     this.timeBounds = timeBounds;

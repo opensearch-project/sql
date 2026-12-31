@@ -58,6 +58,7 @@ import org.opensearch.sql.monitor.profile.QueryProfiling;
 import org.opensearch.sql.opensearch.client.RemoteClusterServiceProvider;
 import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.executor.TaskManagerProvider;
+import org.opensearch.sql.opensearch.executor.TaskQueryCancellation;
 import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.tracing.TracingPhaseListener;
 import org.opensearch.sql.opensearch.setting.OpenSearchSettings;
@@ -255,6 +256,11 @@ public class TransportPPLQueryAction
 
     // in order to use PPL service, we need to convert TransportPPLQueryRequest to PPLQueryRequest
     PPLQueryRequest transformedRequest = transportRequest.toPPLQueryRequest();
+    if (task instanceof CancellableTask cancellableTask) {
+      // Parsing and planning stop once the task is cancelled. An async submit passes its own
+      // task, which deleting the query cancels.
+      transformedRequest.cancellation(new TaskQueryCancellation(cancellableTask));
+    }
     QueryContext.setProfile(transformedRequest.profile());
 
     // Start root span with OTel DB semantic convention attributes

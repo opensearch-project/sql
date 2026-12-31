@@ -29,6 +29,16 @@ public class QueryTimeoutException extends OpenSearchTimeoutException {
     super("Query execution timed out after " + timeout);
   }
 
+  /**
+   * A timeout reported with the reason its query's task was cancelled with, which names the timeout
+   * as {@link #QueryTimeoutException(TimeValue)} does.
+   *
+   * @param reason the reason the task was cancelled
+   */
+  QueryTimeoutException(String reason) {
+    super(reason);
+  }
+
   @Override
   public RestStatus status() {
     return RestStatus.REQUEST_TIMEOUT;

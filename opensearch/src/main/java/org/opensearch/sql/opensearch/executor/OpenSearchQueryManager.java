@@ -144,7 +144,7 @@ public class OpenSearchQueryManager implements QueryManager {
     }
   }
 
-  private static final String TIMEOUT_REASON_PREFIX = "Query execution timed out after ";
+  static final String TIMEOUT_REASON_PREFIX = "Query execution timed out after ";
 
   /**
    * Whether this query was stopped by its own deadline. The task is shared across the worker and

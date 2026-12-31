@@ -16,16 +16,19 @@ import org.jetbrains.annotations.TestOnly;
 import org.opensearch.OpenSearchTimeoutException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.core.common.io.stream.BytesStreamInput;
+import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.sql.data.model.ExprValue;
 import org.opensearch.sql.exception.NoCursorException;
 import org.opensearch.sql.executor.pagination.PlanSerializer;
 import org.opensearch.sql.opensearch.client.OpenSearchClient;
+import org.opensearch.sql.opensearch.executor.OpenSearchQueryManager;
 import org.opensearch.sql.opensearch.request.OpenSearchQueryRequest;
 import org.opensearch.sql.opensearch.request.OpenSearchRequest;
 import org.opensearch.sql.opensearch.response.OpenSearchResponse;
 import org.opensearch.sql.opensearch.storage.OpenSearchStorageEngine;
 import org.opensearch.sql.planner.SerializablePlan;
 import org.opensearch.sql.storage.TableScanOperator;
+import org.opensearch.tasks.CancellableTask;
 
 /** OpenSearch index scan operator. */
 @EqualsAndHashCode(onlyExplicitlyIncluded = true, callSuper = false)
@@ -53,6 +56,9 @@ public class OpenSearchIndexScan extends TableScanOperator implements Serializab
   /** Search response for current batch. */
   private Iterator<ExprValue> iterator;
 
+  /** The task of the PPL query this scan reads for, or null (SQL); see {@link #hasNext}. */
+  private CancellableTask cancellableTask;
+
   /** Creates index scan based on a provided OpenSearchRequestBuilder. */
   public OpenSearchIndexScan(
       OpenSearchClient client, int maxResponseSize, OpenSearchRequest request) {
@@ -71,6 +77,7 @@ public class OpenSearchIndexScan extends TableScanOperator implements Serializab
     super.open();
     iterator = Collections.emptyIterator();
     queryCount = 0;
+    cancellableTask = OpenSearchQueryManager.getCancellableTask();
     fetchNextBatch();
   }
 
@@ -79,6 +86,11 @@ public class OpenSearchIndexScan extends TableScanOperator implements Serializab
     // Check for thread interruption to support query timeout
     if (Thread.currentThread().isInterrupted()) {
       throw new OpenSearchTimeoutException(new InterruptedException("Query execution interrupted"));
+    }
+
+    // A cancelled query reads no further rows, as OpenSearchIndexEnumerator does.
+    if (cancellableTask != null && cancellableTask.isCancelled()) {
+      throw new TaskCancelledException("The task is cancelled.");
     }
 
     // For pagination and limit, we need to limit the return rows count to pageSize or limit size

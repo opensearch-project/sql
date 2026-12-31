@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -34,11 +35,14 @@ import org.opensearch.action.admin.indices.get.GetIndexResponse;
 import org.opensearch.action.admin.indices.mapping.get.GetMappingsResponse;
 import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
 import org.opensearch.action.search.*;
+import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.common.action.ActionFuture;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.IndexSettings;
@@ -294,7 +298,10 @@ public class OpenSearchNodeClient implements OpenSearchClient {
           }
           return response;
         },
-        req -> client.searchScroll(req).actionGet());
+        req -> {
+          applyParentTask(req);
+          return client.searchScroll(req).actionGet();
+        });
   }
 
   /** Progress is best-effort and must not fail the search. */
@@ -312,9 +319,17 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     }
   }
 
+  /**
+   * Makes {@code req} a child of the query's task. Refuses it once the task is cancelled:
+   * OpenSearch refuses a child of a cancelled task only while the task is registered, and the task
+   * of an asynchronous query no longer is.
+   */
   private void applyParentTask(ActionRequest req) {
     CancellableTask task = OpenSearchQueryManager.getCancellableTask();
     if (task != null) {
+      if (task.isCancelled()) {
+        throw new TaskCancelledException("The task is cancelled.");
+      }
       req.setParentTask(new TaskId(client.getLocalNodeId(), task.getId()));
     }
   }
@@ -354,43 +369,62 @@ public class OpenSearchNodeClient implements OpenSearchClient {
   @Override
   public void forceCleanup(OpenSearchRequest request) {
     if (request instanceof OpenSearchScrollRequest) {
-      request.forceClean(
-          scrollId -> {
-            try {
-              client.prepareClearScroll().addScrollId(scrollId).get();
-            } catch (Exception e) {
-              throw new IllegalStateException(
-                  "Failed to clean up resources for search request " + request, e);
-            }
-          });
+      request.forceClean(scrollId -> free(() -> clearScroll(scrollId, request)));
     } else {
-      request.forceClean(
-          pitId -> {
-            DeletePitRequest deletePitRequest = new DeletePitRequest(pitId);
-            deletePit(deletePitRequest);
-          });
+      request.forceClean(pitId -> free(() -> deletePit(new DeletePitRequest(pitId))));
     }
   }
 
   @Override
   public void cleanup(OpenSearchRequest request) {
     if (request instanceof OpenSearchScrollRequest) {
-      request.clean(
-          scrollId -> {
-            try {
-              client.prepareClearScroll().addScrollId(scrollId).get();
-            } catch (Exception e) {
-              throw new IllegalStateException(
-                  "Failed to clean up resources for search request " + request, e);
-            }
-          });
+      request.clean(scrollId -> free(() -> clearScroll(scrollId, request)));
     } else {
-      request.clean(
-          pitId -> {
-            DeletePitRequest deletePitRequest = new DeletePitRequest(pitId);
-            deletePit(deletePitRequest);
-          });
+      request.clean(pitId -> free(() -> deletePit(new DeletePitRequest(pitId))));
     }
+  }
+
+  private void clearScroll(String scrollId, OpenSearchRequest request) {
+    try {
+      client.prepareClearScroll().addScrollId(scrollId).get();
+    } catch (Exception e) {
+      throw new IllegalStateException(
+          "Failed to clean up resources for search request " + request, e);
+    }
+  }
+
+  /**
+   * Runs {@code cleanup}, which frees a PIT or a scroll, on this thread, unless it is interrupted.
+   * OpenSearch starts a PIT delete on the calling thread, and {@code PitService} reads a future
+   * there, which throws on an interrupted thread, so nothing is sent. The query timeout can
+   * interrupt the query's thread at any time. A cleanup of an interrupted thread, or one the
+   * interrupt stopped, runs on a generic pool thread, which no query timeout interrupts. The query
+   * does not wait for it.
+   */
+  private void free(Runnable cleanup) {
+    if (!Thread.currentThread().isInterrupted()) {
+      try {
+        cleanup.run();
+        return;
+      } catch (RuntimeException e) {
+        if (!(e.getCause() instanceof InterruptedException)
+            && !Thread.currentThread().isInterrupted()) {
+          throw e;
+        }
+        Thread.currentThread().interrupt();
+      }
+    }
+    client
+        .threadPool()
+        .generic()
+        .execute(
+            () -> {
+              try {
+                cleanup.run();
+              } catch (RuntimeException e) {
+                LOG.warn("Failed to free the PIT or scroll of a stopped query", e);
+              }
+            });
   }
 
   @Override
@@ -410,22 +444,58 @@ public class OpenSearchNodeClient implements OpenSearchClient {
     // refused. One already running is cancelled only where OpenSearch makes PIT creation
     // cancellable.
     applyParentTask(createPitRequest);
-    ActionFuture<CreatePitResponse> execute =
-        this.client.execute(CreatePitAction.INSTANCE, createPitRequest);
+    CancellableTask task = OpenSearchQueryManager.getCancellableTask();
+    // A listener, so a PIT that arrives after an interrupt ended the wait is still deleted.
+    CompletableFuture<CreatePitResponse> future = new CompletableFuture<>();
+    this.client.execute(
+        CreatePitAction.INSTANCE,
+        createPitRequest,
+        ContextPreservingActionListener.wrapPreservingContext(
+            ActionListener.wrap(future::complete, future::completeExceptionally),
+            client.threadPool().getThreadContext()));
     try {
-      CreatePitResponse pitResponse = execute.get();
+      CreatePitResponse pitResponse = future.get();
+      if (task != null && task.isCancelled()) {
+        // It arrived after the query was cancelled, which no longer reads it.
+        deleteAbandonedPit(pitResponse.getId());
+        throw new TaskCancelledException("The task is cancelled.");
+      }
       ShardStats.from(pitResponse).toWarning().ifPresent(CalcitePlanContext::addWarning);
       return pitResponse.getId();
     } catch (ExecutionException e) {
       if (e.getCause() instanceof OpenSearchSecurityException) {
         throw (OpenSearchSecurityException) e.getCause();
       }
+      if (e.getCause() instanceof TaskCancelledException cancelled) {
+        throw cancelled;
+      }
       throw new RuntimeException(
           "Error occurred while creating PIT for internal plugin operation", e);
     } catch (InterruptedException e) {
+      // Runs now if the PIT already arrived, or else when it arrives.
+      future.thenAccept(response -> deleteAbandonedPit(response.getId()));
+      Thread.currentThread().interrupt();
       throw new RuntimeException(
           "Error occurred while creating PIT for internal plugin operation", e);
     }
+  }
+
+  /** Deletes, without waiting, a PIT that its query no longer reads. */
+  private void deleteAbandonedPit(String pitId) {
+    // Off this thread, which may be the interrupted thread of the query.
+    client
+        .threadPool()
+        .generic()
+        .execute(
+            () ->
+                client.execute(
+                    DeletePitAction.INSTANCE,
+                    new DeletePitRequest(pitId),
+                    ActionListener.wrap(
+                        response -> {},
+                        e ->
+                            LOG.warn(
+                                "Failed to delete the PIT of a stopped query: {}", pitId, e))));
   }
 
   @Override

@@ -31,6 +31,7 @@ import org.opensearch.sql.calcite.plan.Scannable;
 import org.opensearch.sql.calcite.plan.rule.OpenSearchRules;
 import org.opensearch.sql.calcite.utils.TimewrapPivot;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.monitor.ResourceMonitor;
 import org.opensearch.sql.opensearch.executor.progress.PartialAggregation;
 import org.opensearch.sql.opensearch.executor.progress.QueryProgressTracker;
 import org.opensearch.sql.opensearch.executor.progress.SourceProgress;
@@ -187,6 +188,8 @@ public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
       @Override
       public Enumerator<Object> enumerator() {
         OpenSearchRequestBuilder requestBuilder = context.createRequestBuilder();
+        ResourceMonitor monitor = osIndex.createOpenSearchResourceMonitor();
+        OpenSearchIndexEnumerator.checkMemory(monitor);
         return new OpenSearchIndexEnumerator(
             osIndex.getClient(),
             getRowType().getFieldNames(),
@@ -194,7 +197,7 @@ public class CalciteEnumerableIndexScan extends AbstractCalciteIndexScan
             requestBuilder.getMaxResultWindow(),
             osIndex.getQueryBucketSize(),
             osIndex.buildRequest(requestBuilder),
-            osIndex.createOpenSearchResourceMonitor(),
+            monitor,
             progress);
       }
     };

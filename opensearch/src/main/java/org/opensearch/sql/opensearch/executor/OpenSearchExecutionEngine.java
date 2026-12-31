@@ -228,6 +228,7 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
     client.schedule(
         () -> {
           try {
+            CalcitePlanContext.planOnly.set(true);
             if (format == Format.JSON_TREE) {
               // Use RelJsonWriter for structured JSON tree output
               try {
@@ -313,6 +314,7 @@ public class OpenSearchExecutionEngine implements ExecutionEngine {
             listener.onFailure(e);
           } finally {
             CalcitePlanContext.skipEncoding.remove();
+            CalcitePlanContext.planOnly.remove();
           }
         });
   }

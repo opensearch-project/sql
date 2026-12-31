@@ -13,6 +13,7 @@ import org.opensearch.sql.common.antlr.CaseInsensitiveCharStream;
 import org.opensearch.sql.common.antlr.Parser;
 import org.opensearch.sql.common.antlr.SyntaxAnalysisErrorListener;
 import org.opensearch.sql.common.setting.Settings;
+import org.opensearch.sql.executor.QueryCancellation;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLLexer;
 import org.opensearch.sql.ppl.antlr.parser.OpenSearchPPLParser;
 
@@ -39,13 +40,22 @@ public class PPLSyntaxParser implements Parser {
   /** Analyze the query syntax. */
   @Override
   public ParseTree parse(String query) {
-    OpenSearchPPLParser parser = createParser(createLexer(query));
+    return parse(query, QueryCancellation.NONE);
+  }
+
+  /** Analyze the query syntax, stopping once {@code cancellation} says the query was cancelled. */
+  public ParseTree parse(String query, QueryCancellation cancellation) {
+    OpenSearchPPLParser parser = createParser(createLexer(query), cancellation);
     parser.addErrorListener(new SyntaxAnalysisErrorListener());
     return AstBuildGuard.guardParse(settings, query, parser::root);
   }
 
-  private OpenSearchPPLParser createParser(Lexer lexer) {
-    return new OpenSearchPPLParser(new CommonTokenStream(lexer));
+  /** The parser checks the cancellation at each grammar rule and every 1,024 tokens. */
+  private OpenSearchPPLParser createParser(Lexer lexer, QueryCancellation cancellation) {
+    return cancellation == QueryCancellation.NONE
+        ? new OpenSearchPPLParser(new CommonTokenStream(lexer))
+        : new CancellationCheckingPPLParser(
+            new CancellationCheckingTokenStream(lexer, cancellation), cancellation);
   }
 
   private OpenSearchPPLLexer createLexer(String query) {

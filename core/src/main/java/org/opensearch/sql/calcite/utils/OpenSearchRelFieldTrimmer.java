@@ -24,6 +24,7 @@ import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.calcite.util.mapping.Mapping;
 import org.apache.calcite.util.mapping.Mappings;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.opensearch.sql.calcite.plan.CheckingRelFieldTrimmer;
 import org.opensearch.sql.calcite.plan.metadata.EmptyValuesFactory;
 import org.opensearch.sql.calcite.plan.rel.Dedup;
 
@@ -32,7 +33,7 @@ import org.opensearch.sql.calcite.plan.rel.Dedup;
  *
  * <p>This class extends Calcite's RelFieldTrimmer to support trimming customized operators.
  */
-public class OpenSearchRelFieldTrimmer extends RelFieldTrimmer {
+public class OpenSearchRelFieldTrimmer extends CheckingRelFieldTrimmer {
 
   public OpenSearchRelFieldTrimmer(@Nullable SqlValidator validator, RelBuilder relBuilder) {
     super(validator, relBuilder);
