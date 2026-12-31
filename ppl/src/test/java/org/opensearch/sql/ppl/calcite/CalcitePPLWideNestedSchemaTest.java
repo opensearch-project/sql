@@ -110,6 +110,27 @@ public class CalcitePPLWideNestedSchemaTest extends CalcitePPLAbstractTest {
     assertEquals("ATTRS.F0", root.getRowType().getFieldNames().get(0));
   }
 
+  @Test
+  public void testWildcardRenameTargetIsALaterMatch() {
+    RelNode root =
+        getRelNode(
+            "source=SMALL | fields ID, NAME | rename ID as a, NAME as aa | rename a* as aa*");
+    // a replaces aa, so the subsequent rename of aa to aaa must still refer to ID.
+    verifyLogical(root, "LogicalProject(aaa=[$0])\n  LogicalTableScan(table=[[scott, SMALL]])\n");
+  }
+
+  /** A broad rename used to scan the entire column list for each matching leaf (#5994). */
+  @Test(timeout = 30_000)
+  public void testWideWildcardRename() {
+    RelNode root =
+        getRelNode(
+            "source=WIDE | rename ATTRS.F* as ATTRS.R* | fields ATTRS.R0, ATTRS.R99999, NAME");
+    verifyLogical(
+        root,
+        "LogicalProject(ATTRS.R0=[$5], ATTRS.R99999=[$100004], NAME=[$100005])\n"
+            + "  LogicalTableScan(table=[[scott, WIDE]])\n");
+  }
+
   /**
    * Columns: ID, ATTRS (struct), ATTRS.SUB (struct), LONE.X (no LONE parent), ATTRS.SUB.X, then
    * {@code subfields} flattened ATTRS.F* leaves, then NAME.

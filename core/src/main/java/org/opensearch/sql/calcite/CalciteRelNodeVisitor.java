@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -835,32 +836,52 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
         matchingFields.removeIf(this::isMetadataField);
       }
 
+      // Keep ordinals stable for the whole pattern. Removing a destination immediately would
+      // shift later matches and require rebuilding the index for each collision.
+      Map<String, Integer> fieldIndex =
+          matchingFields.size() > 1 ? buildFieldIndex(newNames) : null;
+      // A single match needs no index. For repeated input names, keep resolving the first
+      // occurrence in the current list, since one ordinal cannot represent all occurrences.
+      boolean indexed = fieldIndex != null && fieldIndex.size() == newNames.size();
+      ToIntFunction<String> ordinal =
+          indexed ? name -> fieldIndex.getOrDefault(name, -1) : newNames::indexOf;
+      if (matchingFields.isEmpty()) {
+        int target = ordinal.applyAsInt(targetPattern);
+        if (target >= 0) {
+          newNames.set(target, null);
+        }
+      }
+
       for (String fieldName : matchingFields) {
         String newName =
             WildcardRenameUtils.applyWildcardTransformation(
                 sourcePattern, targetPattern, fieldName);
-        if (newNames.contains(newName) && !newName.equals(fieldName)) {
-          removeFieldIfExists(newName, newNames, context);
+        int source = ordinal.applyAsInt(fieldName);
+        int target = ordinal.applyAsInt(newName);
+        if (target >= 0 && target != source) {
+          newNames.set(target, null);
         }
-        int fieldIndex = newNames.indexOf(fieldName);
-        if (fieldIndex != -1) {
-          newNames.set(fieldIndex, newName);
+        newNames.set(source, newName);
+        // A destination can itself be a later match in the same pattern.
+        if (indexed) {
+          fieldIndex.remove(fieldName);
+          fieldIndex.put(newName, source);
         }
       }
 
-      if (matchingFields.isEmpty() && newNames.contains(targetPattern)) {
-        removeFieldIfExists(targetPattern, newNames, context);
-        context.relBuilder.rename(newNames);
+      if (newNames.contains(null)) {
+        List<RexNode> keptFields = new ArrayList<>();
+        for (int i = 0; i < newNames.size(); i++) {
+          if (newNames.get(i) != null) {
+            keptFields.add(context.relBuilder.field(i));
+          }
+        }
+        context.relBuilder.project(keptFields);
+        newNames.removeIf(Objects::isNull);
       }
     }
     context.relBuilder.rename(newNames);
     return context.relBuilder.peek();
-  }
-
-  private void removeFieldIfExists(
-      String fieldName, List<String> newNames, CalcitePlanContext context) {
-    newNames.remove(fieldName);
-    context.relBuilder.projectExcept(context.relBuilder.field(fieldName));
   }
 
   @Override

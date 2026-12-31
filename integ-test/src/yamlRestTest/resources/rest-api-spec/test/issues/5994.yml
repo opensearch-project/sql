@@ -1,0 +1,57 @@
+# Issue #5994: wildcard rename must preserve the values of flattened fields.
+setup:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled: true
+  - do:
+      indices.create:
+        index: issue5994
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0 }
+          mappings:
+            properties:
+              severityText: { type: keyword }
+              attributes:
+                properties:
+                  attr_1: { type: keyword }
+                  attr_2: { type: keyword }
+                  a_1: { type: keyword }
+  - do:
+      bulk:
+        index: issue5994
+        refresh: true
+        body:
+          - '{"index": {}}'
+          - '{"severityText":"INFO","attributes":{"attr_1":"first","attr_2":"second","a_1":"old"}}'
+
+---
+teardown:
+  - do:
+      query.settings:
+        body:
+          transient:
+            plugins.calcite.enabled: null
+  - do:
+      indices.delete:
+        index: issue5994
+        ignore_unavailable: true
+
+---
+"Wildcard rename overwrites the existing leaf and keeps the following match":
+  - skip:
+      features:
+        - headers
+  - do:
+      headers:
+        Content-Type: 'application/json'
+      ppl:
+        body:
+          query: "source=issue5994 | rename attributes.attr_* as attributes.a_* | fields attributes.a_1, attributes.a_2, severityText"
+  - match:
+      schema:
+        - { name: attributes.a_1, type: string }
+        - { name: attributes.a_2, type: string }
+        - { name: severityText, type: string }
+  - match: { datarows: [ [ "first", "second", "INFO" ] ] }
