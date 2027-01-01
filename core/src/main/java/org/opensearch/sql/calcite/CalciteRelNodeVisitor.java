@@ -718,8 +718,7 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
     List<RexNode> keptFields = new ArrayList<>(fieldNames.size());
     for (int i = 0; i < fieldNames.size(); i++) {
       String field = fieldNames.get(i);
-      int lastDot = field.lastIndexOf('.');
-      if (lastDot == -1 || !allFields.contains(field.substring(0, lastDot))) {
+      if (!hasAncestorField(field, allFields)) {
         keptFields.add(context.relBuilder.field(i));
       }
     }
@@ -733,6 +732,17 @@ public class CalciteRelNodeVisitor extends AbstractNodeVisitor<RelNode, CalciteP
       // equivalent to renaming the flattened sub-fields. E.g. emp.name -> name.
       context.relBuilder.project(keptFields, ImmutableList.of(), true);
     }
+  }
+
+  private static boolean hasAncestorField(String field, Set<String> allFields) {
+    int dot = field.indexOf('.');
+    while (dot != -1) {
+      if (allFields.contains(field.substring(0, dot))) {
+        return true;
+      }
+      dot = field.indexOf('.', dot + 1);
+    }
+    return false;
   }
 
   /**
